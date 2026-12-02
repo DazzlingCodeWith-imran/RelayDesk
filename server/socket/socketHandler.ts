@@ -1,0 +1,386 @@
+import { Server as HttpServer } from 'http';
+import { Server, Socket } from 'socket.io';
+import { env } from '../config/env.ts';
+import { SessionParticipant } from '../models/SessionParticipant.ts';
+import { SupportSession } from '../models/SupportSession.ts';
+import { User } from '../models/User.ts';
+import { recordAuditLog } from '../services/auditService.ts';
+import { expireStaleSessions } from '../services/sessionService.ts';
+import { AppTokenPayload, verifyToken } from '../utilities/crypto.ts';
+
+interface AuthenticatedSocket extends Socket {
+  data: {
+    authPayload: AppTokenPayload;
+    activeSessionId?: string;
+    activeSessionCode?: string;
+    participantId?: string;
+    displayName?: string;
+    role?: 'customer' | 'engineer';
+  };
+}
+
+let ioInstance: Server | null = null;
+
+export function emitDashboardUpdate(payload: Record<string, unknown>): void {
+  if (!ioInstance) return;
+  ioInstance.to('dashboard:engineers').emit('dashboard:update', payload);
+}
+
+export function emitSessionEnded(
+  sessionId: string,
+  sessionCode: string,
+  endedBy: string
+): void {
+  if (!ioInstance) return;
+  ioInstance.to(`session:${sessionId}`).emit('session:ended', {
+    sessionId,
+    sessionCode,
+    endedBy,
+    endedAt: new Date().toISOString(),
+  });
+}
+
+async function broadcastRoomState(sessionId: string): Promise<void> {
+  if (!ioInstance) return;
+  const [session, participants] = await Promise.all([
+    SupportSession.findById(sessionId)
+      .populate('createdBy', 'name title')
+      .populate('assignedEngineer', 'name title'),
+    SessionParticipant.find({ session: sessionId }).sort({ joinedAt: 1 }),
+  ]);
+
+  if (!session) return;
+
+  ioInstance.to(`session:${sessionId}`).emit('session:state', {
+    session: {
+      id: session._id.toString(),
+      sessionCode: session.sessionCode,
+      title: session.title,
+      issueCategory: session.issueCategory,
+      customerName: session.customerName,
+      status: session.status,
+      startedAt: session.startedAt,
+      endedAt: session.endedAt,
+      expiresAt: session.expiresAt,
+      assignedEngineer: session.assignedEngineer,
+    },
+    participants: participants.map((p) => ({
+      id: p._id.toString(),
+      displayName: p.displayName,
+      role: p.role,
+      connectionState: p.connectionState,
+      isScreenSharing: p.isScreenSharing,
+      isMicEnabled: p.isMicEnabled,
+      isCameraEnabled: p.isCameraEnabled,
+      joinedAt: p.joinedAt,
+      leftAt: p.leftAt,
+    })),
+  });
+}
+
+export function initSocketServer(httpServer: HttpServer): Server {
+  const io = new Server(httpServer, {
+    cors: {
+      origin: (origin, callback) => {
+        if (!origin) return callback(null, true);
+        if (env.allowedOrigins.includes(origin) || !env.isProduction) {
+          return callback(null, true);
+        }
+        return callback(new Error('Origin not allowed by CORS'));
+      },
+      credentials: true,
+    },
+    pingInterval: 15000,
+    pingTimeout: 25000,
+  });
+
+  ioInstance = io;
+
+  io.use(async (socket: AuthenticatedSocket, next) => {
+    try {
+      const token =
+        typeof socket.handshake.auth?.token === 'string'
+          ? socket.handshake.auth.token.trim()
+          : '';
+      if (!token) {
+        return next(new Error('Authentication token required'));
+      }
+      const decoded = verifyToken(token);
+      if (decoded.type === 'engineer') {
+        const user = await User.findById(decoded.userId);
+        if (!user || !user.isActive) {
+          return next(new Error('Engineer account inactive'));
+        }
+      }
+      socket.data.authPayload = decoded;
+      next();
+    } catch {
+      next(new Error('Invalid or expired socket authentication token'));
+    }
+  });
+
+  io.on('connection', (socket: AuthenticatedSocket) => {
+    const auth = socket.data.authPayload;
+
+    socket.on('dashboard:subscribe', () => {
+      if (auth.type === 'engineer') {
+        socket.join('dashboard:engineers');
+      }
+    });
+
+    socket.on('session:join', async (payload: { sessionCode?: string }) => {
+      try {
+        await expireStaleSessions();
+        const sessionCode = typeof payload?.sessionCode === 'string' ? payload.sessionCode.trim() : '';
+        if (!/^\d{6}$/.test(sessionCode)) {
+          socket.emit('session:error', { message: 'Invalid 6-digit session code.' });
+          return;
+        }
+
+        if (auth.type === 'participant' && auth.sessionCode !== sessionCode) {
+          socket.emit('session:error', { message: 'Unauthorized for this session code.' });
+          return;
+        }
+
+        const session = await SupportSession.findOne({ sessionCode });
+        if (!session) {
+          socket.emit('session:error', { message: 'Support session not found.' });
+          return;
+        }
+
+        if (session.status === 'ended' || session.status === 'expired') {
+          socket.emit('session:ended', {
+            sessionId: session._id.toString(),
+            sessionCode: session.sessionCode,
+            endedBy: session.status === 'expired' ? 'Expiration Timer' : 'Support Session',
+            endedAt: session.endedAt || new Date().toISOString(),
+          });
+          return;
+        }
+
+        const sessionId = session._id.toString();
+        const roomName = `session:${sessionId}`;
+        socket.join(roomName);
+        socket.data.activeSessionId = sessionId;
+        socket.data.activeSessionCode = sessionCode;
+
+        const now = new Date();
+        let participant;
+
+        if (auth.type === 'participant') {
+          socket.data.role = 'customer';
+          socket.data.displayName = auth.displayName;
+          socket.data.participantId = auth.participantId;
+
+          participant = await SessionParticipant.findById(auth.participantId);
+          if (participant) {
+            const wasDisconnected = participant.connectionState === 'disconnected';
+            const engineerConnected = await SessionParticipant.exists({
+              session: session._id,
+              role: 'engineer',
+              connectionState: 'connected',
+            });
+            participant.socketId = socket.id;
+            participant.connectionState = engineerConnected ? 'connected' : 'waiting';
+            participant.lastSeenAt = now;
+            participant.leftAt = undefined;
+            await participant.save();
+
+            if (wasDisconnected) {
+              await recordAuditLog({
+                sessionId: session._id,
+                actorName: auth.displayName,
+                actorRole: 'customer',
+                action: 'PARTICIPANT_RECONNECTED',
+                details: `Customer ${auth.displayName} reconnected to session ${sessionCode}.`,
+              });
+            }
+          }
+        } else {
+          socket.data.role = 'engineer';
+          socket.data.displayName = auth.name;
+
+          participant = await SessionParticipant.findOne({
+            session: session._id,
+            user: auth.userId,
+            role: 'engineer',
+          });
+
+          if (!participant) {
+            participant = await SessionParticipant.create({
+              session: session._id,
+              user: auth.userId,
+              displayName: auth.name,
+              role: 'engineer',
+              socketId: socket.id,
+              connectionState: 'connected',
+              joinedAt: now,
+              lastSeenAt: now,
+            });
+          } else {
+            participant.socketId = socket.id;
+            participant.connectionState = 'connected';
+            participant.lastSeenAt = now;
+            participant.leftAt = undefined;
+            await participant.save();
+          }
+
+          socket.data.participantId = participant._id.toString();
+
+          // Transition waiting customer(s) to connected & session to active
+          const updatedCustomers = await SessionParticipant.updateMany(
+            { session: session._id, role: 'customer', connectionState: 'waiting' },
+            { $set: { connectionState: 'connected', lastSeenAt: now } }
+          );
+
+          const hasCustomer =
+            updatedCustomers.modifiedCount > 0 ||
+            (await SessionParticipant.exists({
+              session: session._id,
+              role: 'customer',
+              connectionState: 'connected',
+            }));
+
+          session.assignedEngineer = auth.userId as any;
+          if (hasCustomer && session.status === 'waiting') {
+            session.status = 'active';
+            if (!session.startedAt) {
+              session.startedAt = now;
+            }
+          }
+          await session.save();
+        }
+
+        await broadcastRoomState(sessionId);
+        socket.to(roomName).emit('room:peer-joined', {
+          participantId: socket.data.participantId,
+          role: socket.data.role,
+          displayName: socket.data.displayName,
+        });
+        emitDashboardUpdate({ type: 'room:updated', sessionCode });
+      } catch (err) {
+        console.error('[Socket session:join]', err);
+        socket.emit('session:error', { message: 'Failed to join session room.' });
+      }
+    });
+
+    socket.on('session:sync', async () => {
+      if (socket.data.activeSessionId) {
+        await broadcastRoomState(socket.data.activeSessionId);
+      }
+    });
+
+    socket.on(
+      'participant:media-state',
+      async (payload: {
+        isScreenSharing?: boolean;
+        isMicEnabled?: boolean;
+        isCameraEnabled?: boolean;
+      }) => {
+        try {
+          if (!socket.data.activeSessionId || !socket.data.participantId) return;
+          const participant = await SessionParticipant.findById(socket.data.participantId);
+          if (!participant) return;
+
+          const prevScreen = participant.isScreenSharing;
+          if (typeof payload.isScreenSharing === 'boolean') {
+            participant.isScreenSharing = payload.isScreenSharing;
+          }
+          if (typeof payload.isMicEnabled === 'boolean') {
+            participant.isMicEnabled = payload.isMicEnabled;
+          }
+          if (typeof payload.isCameraEnabled === 'boolean') {
+            participant.isCameraEnabled = payload.isCameraEnabled;
+          }
+          participant.lastSeenAt = new Date();
+          await participant.save();
+
+          if (prevScreen !== participant.isScreenSharing) {
+            await recordAuditLog({
+              sessionId: socket.data.activeSessionId,
+              actorUserId: auth.type === 'engineer' ? auth.userId : undefined,
+              actorName: participant.displayName,
+              actorRole: participant.role,
+              action: participant.isScreenSharing
+                ? 'SCREEN_SHARE_STARTED'
+                : 'SCREEN_SHARE_STOPPED',
+              details: `${participant.displayName} ${
+                participant.isScreenSharing ? 'granted browser screen-sharing permission and started sharing' : 'stopped screen sharing'
+              }.`,
+            });
+          }
+
+          await broadcastRoomState(socket.data.activeSessionId);
+        } catch (err) {
+          console.error('[Socket participant:media-state]', err);
+        }
+      }
+    );
+
+    socket.on('webrtc:offer', (payload: { sdp: RTCSessionDescriptionInit }) => {
+      if (!socket.data.activeSessionId || !payload?.sdp) return;
+      socket.to(`session:${socket.data.activeSessionId}`).emit('webrtc:offer', {
+        sdp: payload.sdp,
+        fromRole: socket.data.role,
+        fromName: socket.data.displayName,
+      });
+    });
+
+    socket.on('webrtc:answer', (payload: { sdp: RTCSessionDescriptionInit }) => {
+      if (!socket.data.activeSessionId || !payload?.sdp) return;
+      socket.to(`session:${socket.data.activeSessionId}`).emit('webrtc:answer', {
+        sdp: payload.sdp,
+        fromRole: socket.data.role,
+        fromName: socket.data.displayName,
+      });
+    });
+
+    socket.on('webrtc:ice-candidate', (payload: { candidate: RTCIceCandidateInit }) => {
+      if (!socket.data.activeSessionId || !payload?.candidate) return;
+      socket.to(`session:${socket.data.activeSessionId}`).emit('webrtc:ice-candidate', {
+        candidate: payload.candidate,
+        fromRole: socket.data.role,
+      });
+    });
+
+    socket.on('disconnect', async () => {
+      try {
+        const { activeSessionId, activeSessionCode, participantId, displayName, role } =
+          socket.data;
+        if (!activeSessionId || !participantId) return;
+
+        const now = new Date();
+        const participant = await SessionParticipant.findById(participantId);
+        if (participant && participant.socketId === socket.id) {
+          participant.connectionState = 'disconnected';
+          participant.isScreenSharing = false;
+          participant.isMicEnabled = false;
+          participant.isCameraEnabled = false;
+          participant.leftAt = now;
+          participant.lastSeenAt = now;
+          await participant.save();
+
+          await recordAuditLog({
+            sessionId: activeSessionId,
+            actorName: displayName || participant.displayName,
+            actorRole: role || participant.role,
+            action: 'PARTICIPANT_DISCONNECTED',
+            details: `${displayName || participant.displayName} disconnected from session ${activeSessionCode}.`,
+          });
+
+          socket.to(`session:${activeSessionId}`).emit('room:peer-left', {
+            participantId,
+            role,
+            displayName,
+          });
+          await broadcastRoomState(activeSessionId);
+          emitDashboardUpdate({ type: 'participant:disconnected', sessionCode: activeSessionCode });
+        }
+      } catch (err) {
+        console.error('[Socket disconnect]', err);
+      }
+    });
+  });
+
+  return io;
+}

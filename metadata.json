@@ -1,0 +1,6 @@
+{
+  "name": "RelayDesk",
+  "description": "Consent-first enterprise remote support and real-time WebRTC screen sharing platform for customer support teams.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
