@@ -9,10 +9,11 @@ function parseOrigins(): string[] {
   const origins = new Set<string>([
     'http://localhost:3000',
     'http://127.0.0.1:3000',
+    'https://relaydesk-e4ne.onrender.com',
   ]);
 
   if (process.env.APP_URL && process.env.APP_URL !== 'MY_APP_URL') {
-    origins.add(process.env.APP_URL.replace(/\/$/, ''));
+    origins.add(process.env.APP_URL.trim().replace(/\/$/, ''));
   }
 
   if (process.env.CORS_ORIGIN) {
@@ -33,8 +34,14 @@ export const env = {
   jwtSecret: process.env.JWT_SECRET?.trim() || fallbackJwtSecret,
   adminPasscode: process.env.ADMIN_SUPPORT_PASSCODE?.trim() || '',
   allowedOrigins: parseOrigins(),
-  sessionTtlMinutes: Math.max(5, Math.min(240, Number(process.env.SESSION_TTL_MINUTES) || 30)),
-  stunUrls: (process.env.STUN_URLS || 'stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302')
+  sessionTtlMinutes: Math.max(
+    5,
+    Math.min(240, Number(process.env.SESSION_TTL_MINUTES) || 30)
+  ),
+  stunUrls: (
+    process.env.STUN_URLS ||
+    'stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302'
+  )
     .split(',')
     .map((u) => u.trim())
     .filter(Boolean),
