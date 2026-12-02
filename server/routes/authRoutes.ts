@@ -6,6 +6,7 @@ import {
   getMe,
   listEngineers,
   login,
+  passcodeClaim,
   updatePassword,
   updateProfile,
 } from '../controllers/authController.ts';
@@ -21,6 +22,7 @@ const asyncWrap =
 
 router.get('/status', asyncWrap(getAuthStatus));
 router.post('/bootstrap', authLimiter, asyncWrap(bootstrapFirstEngineer));
+router.post('/passcode-claim', authLimiter, asyncWrap(passcodeClaim));
 router.post('/login', authLimiter, asyncWrap(login));
 
 router.get('/me', requireEngineerAuth, asyncWrap(getMe));

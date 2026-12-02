@@ -129,10 +129,11 @@ async function request<T>(
 export const api = {
   auth: {
     status: () =>
-      request<{ needsBootstrap: boolean; requiresPasscodeOnBootstrap: boolean }>(
-        '/api/auth/status',
-        { authMode: 'none' }
-      ),
+      request<{
+        needsBootstrap: boolean;
+        requiresPasscodeOnBootstrap: boolean;
+        canRecoverWithPasscode: boolean;
+      }>('/api/auth/status', { authMode: 'none' }),
     bootstrap: (payload: {
       name: string;
       email: string;
@@ -141,6 +142,18 @@ export const api = {
       adminPasscode?: string;
     }) =>
       request<{ token: string; user: EngineerUser }>('/api/auth/bootstrap', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+        authMode: 'none',
+      }),
+    passcodeClaim: (payload: {
+      name: string;
+      email: string;
+      password: string;
+      title?: string;
+      adminPasscode: string;
+    }) =>
+      request<{ token: string; user: EngineerUser }>('/api/auth/passcode-claim', {
         method: 'POST',
         body: JSON.stringify(payload),
         authMode: 'none',

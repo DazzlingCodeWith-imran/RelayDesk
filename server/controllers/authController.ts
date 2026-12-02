@@ -25,6 +25,74 @@ export async function getAuthStatus(_req: Request, res: Response): Promise<void>
   res.json({
     needsBootstrap: count === 0,
     requiresPasscodeOnBootstrap: Boolean(env.adminPasscode),
+    canRecoverWithPasscode: Boolean(env.adminPasscode),
+  });
+}
+
+export async function passcodeClaim(req: Request, res: Response): Promise<void> {
+  if (!env.adminPasscode) {
+    res.status(403).json({
+      error: 'Organization passcode recovery is disabled because ADMIN_SUPPORT_PASSCODE is not configured.',
+    });
+    return;
+  }
+
+  const parsed = bootstrapSchema.parse(req.body);
+  if (!parsed.adminPasscode || !safePasscodeEqual(parsed.adminPasscode, env.adminPasscode)) {
+    res.status(403).json({
+      error: 'Invalid organization setup passcode.',
+    });
+    return;
+  }
+
+  const passwordHash = await bcrypt.hash(parsed.password, 12);
+  let user = await User.findOne({ email: parsed.email });
+
+  if (user) {
+    user.name = parsed.name;
+    user.title = parsed.title || user.title || 'Lead Support Engineer';
+    user.passwordHash = passwordHash;
+    user.role = 'admin';
+    user.isActive = true;
+    user.lastLoginAt = new Date();
+    await user.save();
+  } else {
+    user = await User.create({
+      name: parsed.name,
+      email: parsed.email,
+      passwordHash,
+      role: 'admin',
+      title: parsed.title || 'Lead Support Engineer',
+      lastLoginAt: new Date(),
+    });
+  }
+
+  const token = signEngineerToken({
+    userId: user._id.toString(),
+    email: user.email,
+    role: user.role,
+    name: user.name,
+  });
+
+  await recordAuditLog({
+    actorUserId: user._id,
+    actorName: user.name,
+    actorRole: user.role,
+    action: 'USER_BOOTSTRAPPED',
+    details: `Administrator account claimed/updated via organization passcode (${user.email}).`,
+    ipAddress: req.ip,
+  });
+
+  res.status(200).json({
+    token,
+    user: {
+      id: user._id.toString(),
+      name: user.name,
+      email: user.email,
+      role: user.role,
+      title: user.title,
+      avatarUrl: user.avatarUrl,
+    },
   });
 }
 

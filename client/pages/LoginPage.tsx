@@ -19,6 +19,8 @@ export function LoginPage() {
   const [checkingStatus, setCheckingStatus] = useState(true);
   const [needsBootstrap, setNeedsBootstrap] = useState(false);
   const [requiresPasscode, setRequiresPasscode] = useState(false);
+  const [canRecoverWithPasscode, setCanRecoverWithPasscode] = useState(false);
+  const [recoveryMode, setRecoveryMode] = useState(false);
 
   const [name, setName] = useState('');
   const [title, setTitle] = useState('Lead Support Engineer');
@@ -41,6 +43,7 @@ export function LoginPage() {
         if (!cancelled) {
           setNeedsBootstrap(res.needsBootstrap);
           setRequiresPasscode(res.requiresPasscodeOnBootstrap);
+          setCanRecoverWithPasscode(res.canRecoverWithPasscode);
         }
       })
       .catch(() => {
@@ -56,6 +59,8 @@ export function LoginPage() {
       cancelled = true;
     };
   }, [engineer, navigate]);
+
+  const isClaimMode = needsBootstrap || recoveryMode;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -75,6 +80,21 @@ export function LoginPage() {
         addToast({
           variant: 'success',
           title: 'Support workspace initialized',
+          description: `Signed in as ${res.user.name}.`,
+        });
+        navigate('/dashboard', { replace: true });
+      } else if (recoveryMode) {
+        const res = await api.auth.passcodeClaim({
+          name: name.trim(),
+          email: email.trim(),
+          password,
+          title: title.trim() || 'Lead Support Engineer',
+          adminPasscode: adminPasscode.trim(),
+        });
+        setEngineerAuth(res.token, res.user);
+        addToast({
+          variant: 'success',
+          title: 'Admin account configured',
           description: `Signed in as ${res.user.name}.`,
         });
         navigate('/dashboard', { replace: true });
@@ -127,26 +147,30 @@ export function LoginPage() {
             <>
               <div>
                 <p className="text-xs font-semibold text-indigo-600">
-                  {needsBootstrap ? 'First-Run Organization Setup' : 'Support Engineer Portal'}
+                  {needsBootstrap
+                    ? 'First-Run Organization Setup'
+                    : recoveryMode
+                      ? 'Organization Passcode Setup'
+                      : 'Support Engineer Portal'}
                 </p>
                 <h1 className="mt-1.5 font-display text-2xl font-bold tracking-tight text-slate-900">
-                  {needsBootstrap
+                  {isClaimMode
                     ? 'Claim administrator account'
                     : 'Sign in to RelayDesk'}
                 </h1>
                 <p className="mt-1.5 text-sm text-slate-600">
-                  {needsBootstrap
-                    ? 'Create the initial support administrator account to manage live remote sessions.'
+                  {isClaimMode
+                    ? 'Create or update an administrator account using your organization setup passcode.'
                     : 'Access active support queues, generate 6-digit codes, and join customer sessions.'}
                 </p>
               </div>
 
               <form onSubmit={handleSubmit} className="mt-6 space-y-4">
-                {needsBootstrap && (
+                {isClaimMode && (
                   <>
                     <Input
                       label="Full Name"
-                      placeholder="e.g., Elena Vance"
+                      placeholder="e.g., Imran Alam"
                       value={name}
                       onChange={(e) => setName(e.target.value)}
                       leftIcon={<User className="h-4 w-4" />}
@@ -175,16 +199,16 @@ export function LoginPage() {
                 <Input
                   label="Password"
                   type="password"
-                  placeholder={needsBootstrap ? 'Minimum 8 characters' : 'Enter your password'}
+                  placeholder={isClaimMode ? 'Minimum 8 characters' : 'Enter your password'}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   leftIcon={<Lock className="h-4 w-4" />}
-                  autoComplete={needsBootstrap ? 'new-password' : 'current-password'}
-                  minLength={needsBootstrap ? 8 : 1}
+                  autoComplete={isClaimMode ? 'new-password' : 'current-password'}
+                  minLength={isClaimMode ? 8 : 1}
                   required
                 />
 
-                {needsBootstrap && requiresPasscode && (
+                {((needsBootstrap && requiresPasscode) || recoveryMode) && (
                   <Input
                     label="Organization Setup Passcode"
                     type="password"
@@ -213,9 +237,26 @@ export function LoginPage() {
                   loading={submitting}
                   className="w-full"
                 >
-                  {needsBootstrap ? 'Create Admin Account & Continue' : 'Sign In'}
+                  {isClaimMode ? 'Create Admin Account & Continue' : 'Sign In'}
                 </Button>
               </form>
+
+              {!needsBootstrap && canRecoverWithPasscode && (
+                <div className="mt-5 border-t border-slate-100 pt-4 text-center">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError('');
+                      setRecoveryMode((prev) => !prev);
+                    }}
+                    className="text-xs font-medium text-indigo-600 hover:text-indigo-700 cursor-pointer"
+                  >
+                    {recoveryMode
+                      ? 'Back to standard email & password sign in'
+                      : 'First-time setup or forgot password? Claim with Organization Passcode'}
+                  </button>
+                </div>
+              )}
             </>
           )}
         </div>
