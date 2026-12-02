@@ -220,6 +220,11 @@ export const api = {
         `/api/sessions/${encodeURIComponent(idOrCode)}/end`,
         { method: 'POST', authMode: 'auto' }
       ),
+    delete: (id: string) =>
+      request<{ deleted: boolean; sessionId: string; sessionCode: string }>(
+        `/api/sessions/${encodeURIComponent(id)}`,
+        { method: 'DELETE', authMode: 'engineer' }
+      ),
     stats: () =>
       request<{ stats: SessionStats; waitingQueue: SessionRecord[] }>('/api/sessions/stats', {
         authMode: 'engineer',

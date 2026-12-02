@@ -13,7 +13,12 @@ import {
 } from 'lucide-react';
 import { BrandMark } from '../components/navigation/ResponsiveNavbar.tsx';
 import { SessionControlBar } from '../components/session/SessionControlBar.tsx';
-import { VideoStage } from '../components/session/VideoStage.tsx';
+import {
+  AnnotationStroke,
+  ClickRipple,
+  RemotePointerState,
+  VideoStage,
+} from '../components/session/VideoStage.tsx';
 import { Button } from '../components/ui/Button.tsx';
 import { ConfirmModal } from '../components/ui/Modal.tsx';
 import { StatusBadge } from '../components/ui/StatusBadge.tsx';
@@ -58,6 +63,10 @@ export function LiveSessionPage() {
   const [endingSession, setEndingSession] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+
+  const [remotePointer, setRemotePointer] = useState<RemotePointerState | null>(null);
+  const [clickRipples, setClickRipples] = useState<ClickRipple[]>([]);
+  const [strokes, setStrokes] = useState<AnnotationStroke[]>([]);
 
   const [socket, setSocket] = useState<Socket | null>(null);
   const stageContainerRef = useRef<HTMLDivElement | null>(null);
@@ -127,7 +136,7 @@ export function LiveSessionPage() {
     };
   }, [activeToken, code, isEngineer]);
 
-  // Connect Socket.IO and handle real-time room state & reconnection
+  // Connect Socket.IO and handle real-time room state, annotations & reconnection
   useEffect(() => {
     if (!activeToken || !/^\d{6}$/.test(code) || roomError || endedSummary) {
       return;
@@ -162,20 +171,37 @@ export function LiveSessionPage() {
       }
     );
 
+    sock.on('annotation:pointer', (payload: RemotePointerState) => {
+      setRemotePointer(payload.active ? payload : null);
+    });
+
+    sock.on('annotation:click', (payload: ClickRipple) => {
+      setClickRipples((prev) => [...prev.slice(-4), payload]);
+      setTimeout(() => {
+        setClickRipples((prev) => prev.filter((item) => item.id !== payload.id));
+      }, 2000);
+    });
+
+    sock.on('annotation:stroke', (payload: AnnotationStroke) => {
+      setStrokes((prev) => [...prev.slice(-40), payload]);
+    });
+
+    sock.on('annotation:clear', () => {
+      setStrokes([]);
+      setClickRipples([]);
+    });
+
     sock.on('session:error', (payload: { message: string }) => {
       setRoomError(payload.message);
     });
 
-    sock.on(
-      'session:ended',
-      (payload: { endedBy?: string }) => {
-        webrtc.cleanupMedia();
-        setEndedSummary({
-          endedBy: payload.endedBy || 'Participant',
-          durationSeconds: sessionTimer.elapsedSeconds,
-        });
-      }
-    );
+    sock.on('session:ended', (payload: { endedBy?: string }) => {
+      webrtc.cleanupMedia();
+      setEndedSummary({
+        endedBy: payload.endedBy || 'Participant',
+        durationSeconds: sessionTimer.elapsedSeconds,
+      });
+    });
 
     return () => {
       sock.disconnect();
@@ -183,6 +209,42 @@ export function LiveSessionPage() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeToken, code, roomError, Boolean(endedSummary)]);
+
+  const handlePointerMove = useCallback(
+    (x: number, y: number, active: boolean) => {
+      if (socket && socket.connected) {
+        socket.emit('annotation:pointer', { x, y, active });
+      }
+    },
+    [socket]
+  );
+
+  const handlePointerClick = useCallback(
+    (x: number, y: number) => {
+      if (socket && socket.connected) {
+        socket.emit('annotation:click', { x, y });
+      }
+    },
+    [socket]
+  );
+
+  const handleStrokeComplete = useCallback(
+    (stroke: AnnotationStroke) => {
+      setStrokes((prev) => [...prev.slice(-40), stroke]);
+      if (socket && socket.connected) {
+        socket.emit('annotation:stroke', stroke);
+      }
+    },
+    [socket]
+  );
+
+  const handleClearAnnotations = useCallback(() => {
+    setStrokes([]);
+    setClickRipples([]);
+    if (socket && socket.connected) {
+      socket.emit('annotation:clear');
+    }
+  }, [socket]);
 
   useEffect(() => {
     const onFullscreenChange = () => {
@@ -424,6 +486,13 @@ export function LiveSessionPage() {
             remoteAudioStream={webrtc.remoteAudioStream}
             isWaitingForPeer={isWaitingForPeer}
             peerName={peer?.displayName}
+            remotePointer={remotePointer}
+            clickRipples={clickRipples}
+            strokes={strokes}
+            onPointerMove={handlePointerMove}
+            onPointerClick={handlePointerClick}
+            onStrokeComplete={handleStrokeComplete}
+            onClearAnnotations={handleClearAnnotations}
             onStartScreenShare={webrtc.startScreenShare}
             onStopScreenShare={webrtc.stopScreenShare}
           />

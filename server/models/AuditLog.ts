@@ -13,7 +13,9 @@ export type AuditAction =
   | 'PARTICIPANT_DISCONNECTED'
   | 'PARTICIPANT_RECONNECTED'
   | 'SESSION_ENDED'
-  | 'SESSION_EXPIRED';
+  | 'SESSION_EXPIRED'
+  | 'SESSION_DELETED'
+  | 'CONTROL_CONSENT_UPDATED';
 
 export interface IAuditLog extends Document {
   session?: Types.ObjectId;

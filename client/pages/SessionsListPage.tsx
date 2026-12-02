@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowRight, Check, Copy, Eye, Search } from 'lucide-react';
+import { ArrowRight, Check, Copy, Eye, Search, Trash2 } from 'lucide-react';
 import { Button } from '../components/ui/Button.tsx';
 import { TableRowSkeleton } from '../components/ui/LoadingSkeleton.tsx';
 import { ConfirmModal } from '../components/ui/Modal.tsx';
@@ -34,6 +34,8 @@ export function SessionsListPage() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [endingTarget, setEndingTarget] = useState<SessionRecord | null>(null);
   const [endingLoading, setEndingLoading] = useState(false);
+  const [deletingTarget, setDeletingTarget] = useState<SessionRecord | null>(null);
+  const [deletingLoading, setDeletingLoading] = useState(false);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -97,6 +99,28 @@ export function SessionsListPage() {
       });
     } finally {
       setEndingLoading(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deletingTarget) return;
+    setDeletingLoading(true);
+    try {
+      await api.sessions.delete(deletingTarget.id);
+      addToast({
+        variant: 'info',
+        title: `Session ${deletingTarget.sessionCode} deleted`,
+      });
+      setDeletingTarget(null);
+      await fetchSessions();
+    } catch (err: any) {
+      addToast({
+        variant: 'error',
+        title: 'Failed to delete session',
+        description: err?.message,
+      });
+    } finally {
+      setDeletingLoading(false);
     }
   };
 
@@ -228,6 +252,17 @@ export function SessionsListPage() {
                             >
                               Details
                             </Button>
+                            {!isOpen && (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                icon={<Trash2 className="h-3.5 w-3.5 text-rose-600" />}
+                                onClick={() => setDeletingTarget(s)}
+                                className="text-rose-600 hover:bg-rose-50 hover:text-rose-700"
+                              >
+                                Delete
+                              </Button>
+                            )}
                             {isOpen && (
                               <>
                                 <Button
@@ -291,6 +326,17 @@ export function SessionsListPage() {
                       >
                         Details
                       </Button>
+                      {!isOpen && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          icon={<Trash2 className="h-3.5 w-3.5 text-rose-600" />}
+                          onClick={() => setDeletingTarget(s)}
+                          className="text-rose-600 hover:bg-rose-50 hover:text-rose-700"
+                        >
+                          Delete
+                        </Button>
+                      )}
                       {isOpen && (
                         <>
                           <Button
@@ -357,6 +403,20 @@ export function SessionsListPage() {
         }
         confirmLabel="End Session"
         loading={endingLoading}
+      />
+
+      <ConfirmModal
+        open={Boolean(deletingTarget)}
+        onClose={() => setDeletingTarget(null)}
+        onConfirm={handleConfirmDelete}
+        title="Delete Support Session?"
+        message={
+          deletingTarget
+            ? `Permanently delete session ${deletingTarget.sessionCode} ("${deletingTarget.title}") and its audit logs?`
+            : ''
+        }
+        confirmLabel="Delete Session"
+        loading={deletingLoading}
       />
     </DashboardLayout>
   );

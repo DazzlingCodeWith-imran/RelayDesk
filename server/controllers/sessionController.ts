@@ -520,3 +520,47 @@ export async function endSession(req: AuthenticatedRequest, res: Response): Prom
 
   res.json({ session: serializeSession(session) });
 }
+
+export async function deleteSession(req: AuthenticatedRequest, res: Response): Promise<void> {
+  const { id } = req.params;
+  if (!mongoose.Types.ObjectId.isValid(id)) {
+    res.status(400).json({ error: 'Invalid session identifier' });
+    return;
+  }
+
+  const session = await SupportSession.findById(id);
+  if (!session) {
+    res.status(404).json({ error: 'Support session not found' });
+    return;
+  }
+
+  if (session.status === 'waiting' || session.status === 'active') {
+    res.status(400).json({
+      error: 'Active or waiting sessions must be ended before they can be deleted.',
+    });
+    return;
+  }
+
+  await Promise.all([
+    SessionParticipant.deleteMany({ session: session._id }),
+    AuditLog.deleteMany({ session: session._id }),
+    SupportSession.deleteOne({ _id: session._id }),
+  ]);
+
+  await recordAuditLog({
+    actorUserId: req.engineer!.id,
+    actorName: req.engineer!.name,
+    actorRole: req.engineer!.role,
+    action: 'SESSION_DELETED',
+    details: `Deleted archived session ${session.sessionCode} ("${session.title}").`,
+    ipAddress: req.ip,
+  });
+
+  emitDashboardUpdate({ type: 'session:deleted', sessionCode: session.sessionCode });
+
+  res.json({
+    deleted: true,
+    sessionId: id,
+    sessionCode: session.sessionCode,
+  });
+}

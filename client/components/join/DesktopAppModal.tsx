@@ -1,4 +1,4 @@
-import { CheckCircle2, Download, Laptop, ShieldCheck } from 'lucide-react';
+import { CheckCircle2, Download, Laptop, MousePointer2, ShieldCheck } from 'lucide-react';
 import { useState } from 'react';
 import { Button } from '../ui/Button.tsx';
 import { Modal } from '../ui/Modal.tsx';
@@ -32,8 +32,9 @@ export function DesktopAppModal({ open, onClose }: DesktopAppModalProps) {
       `Screen Capture API: ${typeof navigator.mediaDevices?.getDisplayMedia === 'function' ? 'Available' : 'Unavailable'}`,
       `Secure Context (HTTPS/Localhost): ${window.isSecureContext ? 'Yes' : 'No'}`,
       '',
-      'Note: RelayDesk uses browser-native WebRTC screen sharing with explicit user permission.',
-      'No executable installation is required for view-only customer support sessions.',
+      'Capabilities:',
+      '- Browser Mode: Encrypted WebRTC Screen Sharing + Real-Time Guided Pointer & Annotations.',
+      '- Note: Web browsers prohibit websites from directly controlling OS mouse/keyboard inside desktop apps like Tally.',
     ].join('\n');
 
     const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
@@ -49,22 +50,38 @@ export function DesktopAppModal({ open, onClose }: DesktopAppModalProps) {
     <Modal
       open={open}
       onClose={onClose}
-      title="RelayDesk Desktop & Browser Support"
-      description="Zero-install browser sessions are ready immediately. Review capabilities below."
+      title="RelayDesk Browser & Desktop Support"
+      description="Zero-install browser sessions with live guided pointer are ready immediately."
       maxWidthClass="max-w-lg"
     >
       <div className="space-y-4">
         <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
           <div className="flex items-start gap-3">
-            <Laptop className="mt-0.5 h-5 w-5 text-indigo-600 shrink-0" />
+            <MousePointer2 className="mt-0.5 h-5 w-5 text-indigo-600 shrink-0" />
             <div className="space-y-1 text-sm">
               <p className="font-semibold text-slate-900">
-                Browser-Native Screen Sharing (Active Now)
+                Browser Screen Share + Live Guided Pointer (Active Now)
               </p>
               <p className="text-xs leading-relaxed text-slate-600">
-                Your current browser connects directly over encrypted WebRTC without installing
-                third-party software. Browser sessions provide view-only screen sharing with
-                explicit permission; remote mouse and keyboard control is intentionally disabled.
+                Your browser connects immediately over encrypted WebRTC without installing
+                software. Engineers can point, click-highlight, and draw directly over your
+                shared screen (such as Tally) so you know exact steps to take.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-4">
+          <div className="flex items-start gap-3">
+            <Laptop className="mt-0.5 h-5 w-5 text-slate-500 shrink-0" />
+            <div className="space-y-1 text-sm">
+              <p className="font-semibold text-slate-900">
+                About Direct OS Mouse & Keyboard Control
+              </p>
+              <p className="text-xs leading-relaxed text-slate-600">
+                For your security, web browsers sandbox all websites and block remote mouse
+                or keyboard injection into desktop applications like Tally. Direct OS
+                control requires a signed native Windows/macOS desktop client.
               </p>
             </div>
           </div>

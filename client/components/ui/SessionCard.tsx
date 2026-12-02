@@ -1,4 +1,4 @@
-import { ArrowRight, Check, Copy, Clock, Eye } from 'lucide-react';
+import { ArrowRight, Check, Copy, Clock, Eye, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { useExpirationCountdown } from '../../hooks/useCountdown.ts';
 import { SessionRecord } from '../../services/api.ts';
@@ -11,6 +11,7 @@ interface SessionCardProps {
   onJoin: (session: SessionRecord) => void;
   onViewDetail: (session: SessionRecord) => void;
   onEnd?: (session: SessionRecord) => void;
+  onDelete?: (session: SessionRecord) => void;
 }
 
 export function SessionCard({
@@ -18,6 +19,7 @@ export function SessionCard({
   onJoin,
   onViewDetail,
   onEnd,
+  onDelete,
 }: SessionCardProps) {
   const [copied, setCopied] = useState(false);
   const isOpen = session.status === 'waiting' || session.status === 'active';
@@ -107,6 +109,17 @@ export function SessionCard({
         </Button>
 
         <div className="flex items-center gap-2">
+          {!isOpen && onDelete && (
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={<Trash2 className="h-3.5 w-3.5 text-rose-600" />}
+              onClick={() => onDelete(session)}
+              className="text-rose-600 hover:bg-rose-50 hover:text-rose-700"
+            >
+              Delete
+            </Button>
+          )}
           {isOpen && onEnd && (
             <Button variant="outline" size="sm" onClick={() => onEnd(session)}>
               End

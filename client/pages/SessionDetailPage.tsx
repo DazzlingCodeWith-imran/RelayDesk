@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, ArrowRight, Check, Clock, Copy, History, Users } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, Clock, Copy, History, Trash2, Users } from 'lucide-react';
 import { Button } from '../components/ui/Button.tsx';
 import { LoadingSkeleton } from '../components/ui/LoadingSkeleton.tsx';
 import { ConfirmModal } from '../components/ui/Modal.tsx';
@@ -24,6 +24,8 @@ export function SessionDetailPage() {
   const [copied, setCopied] = useState(false);
   const [confirmEnd, setConfirmEnd] = useState(false);
   const [ending, setEnding] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   const isOpen = session?.status === 'waiting' || session?.status === 'active';
   const countdown = useExpirationCountdown(isOpen ? session?.expiresAt : null);
@@ -71,6 +73,19 @@ export function SessionDetailPage() {
     }
   };
 
+  const handleDelete = async () => {
+    if (!session) return;
+    setDeleting(true);
+    try {
+      await api.sessions.delete(session.id);
+      addToast({ variant: 'info', title: `Session ${session.sessionCode} deleted` });
+      navigate('/dashboard/sessions', { replace: true });
+    } catch (err: any) {
+      addToast({ variant: 'error', title: 'Error', description: err?.message });
+      setDeleting(false);
+    }
+  };
+
   return (
     <DashboardLayout
       title={session ? session.title : 'Session Details'}
@@ -86,19 +101,33 @@ export function SessionDetailPage() {
             <span>Back to Sessions</span>
           </Link>
 
-          {session && isOpen && (
+          {session && (
             <div className="flex items-center gap-2.5">
-              <Button variant="outline" size="sm" onClick={() => setConfirmEnd(true)}>
-                End Session
-              </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                icon={<ArrowRight className="h-4 w-4" />}
-                onClick={() => navigate(`/session/${session.sessionCode}`)}
-              >
-                Join Support Room
-              </Button>
+              {isOpen ? (
+                <>
+                  <Button variant="outline" size="sm" onClick={() => setConfirmEnd(true)}>
+                    End Session
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    icon={<ArrowRight className="h-4 w-4" />}
+                    onClick={() => navigate(`/session/${session.sessionCode}`)}
+                  >
+                    Join Support Room
+                  </Button>
+                </>
+              ) : (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  icon={<Trash2 className="h-3.5 w-3.5 text-rose-600" />}
+                  onClick={() => setConfirmDelete(true)}
+                  className="border-rose-200 text-rose-600 hover:bg-rose-50 hover:text-rose-700"
+                >
+                  Delete Session
+                </Button>
+              )}
             </div>
           )}
         </div>
@@ -262,6 +291,16 @@ export function SessionDetailPage() {
         message="This will immediately close the session room and invalidate the 6-digit code."
         confirmLabel="End Session"
         loading={ending}
+      />
+
+      <ConfirmModal
+        open={confirmDelete}
+        onClose={() => setConfirmDelete(false)}
+        onConfirm={handleDelete}
+        title="Delete Support Session?"
+        message="This will permanently delete this session record, participants, and audit timeline."
+        confirmLabel="Delete Session"
+        loading={deleting}
       />
     </DashboardLayout>
   );

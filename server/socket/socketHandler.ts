@@ -343,6 +343,96 @@ export function initSocketServer(httpServer: HttpServer): Server {
       });
     });
 
+    // Real-time Guided Pointer, Click Ripples & Screen Annotations
+    socket.on(
+      'annotation:pointer',
+      (payload: { x?: number; y?: number; active?: boolean }) => {
+        if (!socket.data.activeSessionId) return;
+        const x = typeof payload?.x === 'number' ? Math.max(0, Math.min(1, payload.x)) : 0;
+        const y = typeof payload?.y === 'number' ? Math.max(0, Math.min(1, payload.y)) : 0;
+        socket.to(`session:${socket.data.activeSessionId}`).emit('annotation:pointer', {
+          x,
+          y,
+          active: Boolean(payload?.active),
+          fromName: socket.data.displayName,
+          fromRole: socket.data.role,
+        });
+      }
+    );
+
+    socket.on('annotation:click', (payload: { x?: number; y?: number }) => {
+      if (!socket.data.activeSessionId) return;
+      if (typeof payload?.x !== 'number' || typeof payload?.y !== 'number') return;
+      const x = Math.max(0, Math.min(1, payload.x));
+      const y = Math.max(0, Math.min(1, payload.y));
+      io.to(`session:${socket.data.activeSessionId}`).emit('annotation:click', {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        x,
+        y,
+        fromName: socket.data.displayName,
+        fromRole: socket.data.role,
+      });
+    });
+
+    socket.on(
+      'annotation:stroke',
+      (payload: {
+        id?: string;
+        points?: Array<{ x: number; y: number }>;
+        color?: string;
+      }) => {
+        if (!socket.data.activeSessionId || !Array.isArray(payload?.points)) return;
+        const sanitizedPoints = payload.points
+          .slice(0, 500)
+          .filter((pt) => typeof pt?.x === 'number' && typeof pt?.y === 'number')
+          .map((pt) => ({
+            x: Math.max(0, Math.min(1, pt.x)),
+            y: Math.max(0, Math.min(1, pt.y)),
+          }));
+        if (sanitizedPoints.length < 2) return;
+
+        socket.to(`session:${socket.data.activeSessionId}`).emit('annotation:stroke', {
+          id: typeof payload.id === 'string' ? payload.id.slice(0, 40) : `${Date.now()}`,
+          points: sanitizedPoints,
+          color: typeof payload.color === 'string' ? payload.color.slice(0, 24) : '#6366F1',
+          fromName: socket.data.displayName,
+        });
+      }
+    );
+
+    socket.on('annotation:clear', () => {
+      if (!socket.data.activeSessionId) return;
+      io.to(`session:${socket.data.activeSessionId}`).emit('annotation:clear', {
+        clearedBy: socket.data.displayName,
+      });
+    });
+
+    // Companion Desktop Agent Remote Control Handshake (when native agent is connected)
+    socket.on('control:request', () => {
+      if (!socket.data.activeSessionId || socket.data.role !== 'engineer') return;
+      socket.to(`session:${socket.data.activeSessionId}`).emit('control:requested', {
+        engineerName: socket.data.displayName,
+      });
+    });
+
+    socket.on('control:respond', async (payload: { granted?: boolean }) => {
+      if (!socket.data.activeSessionId || socket.data.role !== 'customer') return;
+      const granted = Boolean(payload?.granted);
+      await recordAuditLog({
+        sessionId: socket.data.activeSessionId,
+        actorName: socket.data.displayName || 'Customer',
+        actorRole: 'customer',
+        action: 'CONTROL_CONSENT_UPDATED',
+        details: granted
+          ? 'Customer granted remote control consent.'
+          : 'Customer revoked remote control consent.',
+      });
+      io.to(`session:${socket.data.activeSessionId}`).emit('control:status', {
+        granted,
+        updatedBy: socket.data.displayName,
+      });
+    });
+
     socket.on('disconnect', async () => {
       try {
         const { activeSessionId, activeSessionCode, participantId, displayName, role } =

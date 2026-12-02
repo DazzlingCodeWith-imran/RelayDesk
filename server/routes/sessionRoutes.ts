@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import {
   createSession,
+  deleteSession,
   endSession,
   getSessionByCodeForParticipant,
   getSessionDetail,
@@ -42,6 +43,7 @@ router.get('/stats', requireEngineerAuth, asyncWrap(getSessionStats));
 router.get('/', requireEngineerAuth, asyncWrap(listSessions));
 router.post('/', requireEngineerAuth, asyncWrap(createSession));
 router.get('/:id', requireEngineerAuth, asyncWrap(getSessionDetail));
+router.delete('/:id', requireEngineerAuth, asyncWrap(deleteSession));
 router.post('/:id/engineer-join', requireEngineerAuth, asyncWrap(joinSessionAsEngineer));
 
 export default router;

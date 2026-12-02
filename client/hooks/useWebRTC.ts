@@ -322,6 +322,9 @@ export function useWebRTC({ socket, role, enabled, onError }: UseWebRTCOptions) 
         onError?.('No screen video track was selected.');
         return;
       }
+      if ('contentHint' in videoTrack) {
+        videoTrack.contentHint = 'detail';
+      }
 
       // Stop previous share if active
       if (screenStreamRef.current) {
