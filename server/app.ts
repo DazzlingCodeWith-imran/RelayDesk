@@ -2,7 +2,7 @@ import cors from 'cors';
 import express from 'express';
 import helmet from 'helmet';
 import { env } from './config/env.ts';
-import { errorHandler, notFoundHandler } from './middleware/errorHandler.ts';
+import { notFoundHandler } from './middleware/errorHandler.ts';
 import { apiLimiter } from './middleware/rateLimiter.ts';
 import authRoutes from './routes/authRoutes.ts';
 import sessionRoutes from './routes/sessionRoutes.ts';
@@ -51,7 +51,6 @@ export function createExpressApp(): express.Express {
   app.use('/api/webrtc', webrtcRoutes);
 
   app.use('/api/*', notFoundHandler);
-  app.use(errorHandler);
 
   return app;
 }
