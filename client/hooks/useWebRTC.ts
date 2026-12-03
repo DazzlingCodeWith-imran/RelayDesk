@@ -18,6 +18,12 @@ export function useWebRTC({ socket, role, enabled, onError }: UseWebRTCOptions) 
   const [remoteAudioStream, setRemoteAudioStream] = useState<MediaStream | null>(null);
 
   const [isScreenSharing, setIsScreenSharing] = useState(false);
+  const [shareSourceMode, setShareSourceMode] = useState<'screen' | 'camera' | null>(null);
+  const [cameraFacingMode, setCameraFacingMode] = useState<'environment' | 'user'>('environment');
+  const [screenShareUnsupported, setScreenShareUnsupported] = useState(() => {
+    if (typeof navigator === 'undefined') return false;
+    return typeof navigator.mediaDevices?.getDisplayMedia !== 'function';
+  });
   const [isMicEnabled, setIsMicEnabled] = useState(false);
   const [isCameraEnabled, setIsCameraEnabled] = useState(false);
   const [iceState, setIceState] = useState<RTCIceConnectionState>('new');
@@ -300,12 +306,102 @@ export function useWebRTC({ socket, role, enabled, onError }: UseWebRTCOptions) 
     }
     setLocalScreenStream(null);
     setIsScreenSharing(false);
+    setShareSourceMode(null);
     emitMediaState({ isScreenSharing: false });
   }, [emitMediaState]);
 
+  const startCameraShare = useCallback(
+    async (requestedFacing?: 'environment' | 'user') => {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        onError?.('Camera access is not available in this browser.');
+        return;
+      }
+
+      const targetFacing = requestedFacing || cameraFacingMode;
+
+      try {
+        // Release PiP camera first so mobile OS allows opening the target lens
+        if (cameraStreamRef.current) {
+          cameraStreamRef.current.getTracks().forEach((t) => t.stop());
+          cameraStreamRef.current = null;
+          if (pcRef.current && sendersRef.current.camera) {
+            try {
+              pcRef.current.removeTrack(sendersRef.current.camera);
+            } catch {}
+            sendersRef.current.camera = undefined;
+          }
+          setLocalCameraStream(null);
+          setIsCameraEnabled(false);
+          emitMediaState({ isCameraEnabled: false });
+        }
+
+        let stream: MediaStream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: { ideal: targetFacing },
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+            },
+            audio: false,
+          });
+        } catch {
+          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        }
+
+        const videoTrack = stream.getVideoTracks()[0];
+        if (!videoTrack) {
+          onError?.('No camera video track available.');
+          return;
+        }
+        if ('contentHint' in videoTrack) {
+          videoTrack.contentHint = 'detail';
+        }
+
+        if (screenStreamRef.current) {
+          screenStreamRef.current.getTracks().forEach((t) => t.stop());
+        }
+
+        screenStreamRef.current = stream;
+        setLocalScreenStream(stream);
+        setIsScreenSharing(true);
+        setShareSourceMode('camera');
+        setCameraFacingMode(targetFacing);
+        emitMediaState({ isScreenSharing: true });
+
+        if (pcRef.current) {
+          if (sendersRef.current.screen) {
+            await sendersRef.current.screen.replaceTrack(videoTrack);
+          } else {
+            sendersRef.current.screen = pcRef.current.addTrack(videoTrack, stream);
+          }
+        }
+
+        videoTrack.onended = () => {
+          stopScreenShare();
+        };
+      } catch (err: any) {
+        if (err?.name === 'NotAllowedError') {
+          onError?.('Camera permission was declined. Please allow camera access in browser settings.');
+        } else {
+          onError?.(err?.message || 'Unable to start live camera share.');
+        }
+      }
+    },
+    [cameraFacingMode, emitMediaState, onError, stopScreenShare]
+  );
+
+  const flipShareCamera = useCallback(async () => {
+    const nextFacing = cameraFacingMode === 'environment' ? 'user' : 'environment';
+    await startCameraShare(nextFacing);
+  }, [cameraFacingMode, startCameraShare]);
+
   const startScreenShare = useCallback(async () => {
-    if (!navigator.mediaDevices?.getDisplayMedia) {
-      onError?.('Screen sharing is not supported in this browser. Please use a modern desktop browser.');
+    if (typeof navigator.mediaDevices?.getDisplayMedia !== 'function') {
+      setScreenShareUnsupported(true);
+      onError?.(
+        'Mobile browsers block direct screen capture of other apps. Use Live Camera Share or Share Screenshot instead.'
+      );
       return;
     }
 
@@ -334,6 +430,7 @@ export function useWebRTC({ socket, role, enabled, onError }: UseWebRTCOptions) 
       screenStreamRef.current = stream;
       setLocalScreenStream(stream);
       setIsScreenSharing(true);
+      setShareSourceMode('screen');
       emitMediaState({ isScreenSharing: true });
 
       if (pcRef.current) {
@@ -348,7 +445,12 @@ export function useWebRTC({ socket, role, enabled, onError }: UseWebRTCOptions) 
         stopScreenShare();
       };
     } catch (err: any) {
-      if (err?.name === 'NotAllowedError') {
+      if (err?.name === 'NotSupportedError' || err?.name === 'TypeError') {
+        setScreenShareUnsupported(true);
+        onError?.(
+          'Screen sharing is unavailable on this mobile browser. Use Live Camera Share or Share Screenshot below.'
+        );
+      } else if (err?.name === 'NotAllowedError') {
         onError?.('Screen sharing permission was declined. You remain in control and can try again anytime.');
       } else {
         onError?.(err?.message || 'Unable to capture screen.');
@@ -434,6 +536,7 @@ export function useWebRTC({ socket, role, enabled, onError }: UseWebRTCOptions) 
     setRemoteScreenStream(null);
     setRemoteAudioStream(null);
     setIsScreenSharing(false);
+    setShareSourceMode(null);
     setIsMicEnabled(false);
     setIsCameraEnabled(false);
   }, []);
@@ -450,12 +553,17 @@ export function useWebRTC({ socket, role, enabled, onError }: UseWebRTCOptions) 
     localCameraStream,
     remoteAudioStream,
     isScreenSharing,
+    shareSourceMode,
+    cameraFacingMode,
+    screenShareUnsupported,
     isMicEnabled,
     isCameraEnabled,
     iceState,
     quality,
     rttMs,
     startScreenShare,
+    startCameraShare,
+    flipShareCamera,
     stopScreenShare,
     toggleMic,
     toggleCamera,

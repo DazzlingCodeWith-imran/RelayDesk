@@ -100,9 +100,11 @@ export function DesktopAppModal({ open, onClose }: DesktopAppModalProps) {
               </div>
               <div className="flex items-center gap-1.5 text-slate-700">
                 <CheckCircle2
-                  className={`h-3.5 w-3.5 ${checkResult.displayMedia ? 'text-emerald-600' : 'text-rose-600'}`}
+                  className={`h-3.5 w-3.5 ${checkResult.displayMedia ? 'text-emerald-600' : 'text-amber-600'}`}
                 />
-                <span>Screen API: {checkResult.displayMedia ? 'Ready' : 'Unsupported'}</span>
+                <span>
+                  {checkResult.displayMedia ? 'Screen API: Ready' : 'Mobile: Camera & Shot'}
+                </span>
               </div>
               <div className="flex items-center gap-1.5 text-slate-700">
                 <CheckCircle2

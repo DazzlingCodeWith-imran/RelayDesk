@@ -94,6 +94,7 @@ export function initSocketServer(httpServer: HttpServer): Server {
     },
     pingInterval: 15000,
     pingTimeout: 25000,
+    maxHttpBufferSize: 2e6,
   });
 
   ioInstance = io;
@@ -416,6 +417,32 @@ export function initSocketServer(httpServer: HttpServer): Server {
       });
     });
 
+    socket.on('stage:snapshot', (payload: { imageDataUrl?: string | null }) => {
+      if (!socket.data.activeSessionId) return;
+      const roomName = `session:${socket.data.activeSessionId}`;
+      if (payload?.imageDataUrl === null) {
+        io.to(roomName).emit('stage:snapshot', {
+          imageDataUrl: null,
+          fromName: socket.data.displayName,
+        });
+        return;
+      }
+
+      const raw = payload?.imageDataUrl;
+      if (
+        typeof raw !== 'string' ||
+        raw.length > 1_600_000 ||
+        !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(raw)
+      ) {
+        return;
+      }
+
+      io.to(roomName).emit('stage:snapshot', {
+        imageDataUrl: raw,
+        fromName: socket.data.displayName,
+      });
+    });
+
     // Companion Desktop Agent Remote Control Handshake & Input Forwarding
     socket.on('control:request', async () => {
       if (!socket.data.activeSessionId || socket.data.role !== 'engineer') return;
@@ -567,6 +594,13 @@ export function initSocketServer(httpServer: HttpServer): Server {
             action: 'PARTICIPANT_DISCONNECTED',
             details: `${displayName || participant.displayName} disconnected from session ${activeSessionCode}.`,
           });
+
+          if (role === 'customer') {
+            io.to(`session:${activeSessionId}`).emit('stage:snapshot', {
+              imageDataUrl: null,
+              fromName: displayName,
+            });
+          }
 
           socket.to(`session:${activeSessionId}`).emit('room:peer-left', {
             participantId,

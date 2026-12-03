@@ -68,11 +68,16 @@ export function LiveSessionPage() {
   const [remotePointer, setRemotePointer] = useState<RemotePointerState | null>(null);
   const [clickRipples, setClickRipples] = useState<ClickRipple[]>([]);
   const [strokes, setStrokes] = useState<AnnotationStroke[]>([]);
+  const [sharedSnapshot, setSharedSnapshot] = useState<{
+    imageDataUrl: string;
+    fromName?: string;
+  } | null>(null);
   const [controlGranted, setControlGranted] = useState(false);
   const [controlRequestedPending, setControlRequestedPending] = useState(false);
 
   const [socket, setSocket] = useState<Socket | null>(null);
   const stageContainerRef = useRef<HTMLDivElement | null>(null);
+  const snapshotInputRef = useRef<HTMLInputElement | null>(null);
 
   const sessionTimer = useSessionTimer(
     session?.startedAt,
@@ -220,6 +225,22 @@ export function LiveSessionPage() {
       setClickRipples([]);
     });
 
+    sock.on(
+      'stage:snapshot',
+      (payload: { imageDataUrl?: string | null; fromName?: string }) => {
+        if (payload?.imageDataUrl) {
+          setSharedSnapshot({
+            imageDataUrl: payload.imageDataUrl,
+            fromName: payload.fromName,
+          });
+          setStrokes([]);
+          setClickRipples([]);
+        } else {
+          setSharedSnapshot(null);
+        }
+      }
+    );
+
     sock.on('session:error', (payload: { message: string }) => {
       setRoomError(payload.message);
     });
@@ -295,6 +316,95 @@ export function LiveSessionPage() {
       }
     },
     [socket]
+  );
+
+  const handleClearSnapshot = useCallback(() => {
+    setSharedSnapshot(null);
+    if (socket && socket.connected) {
+      socket.emit('stage:snapshot', { imageDataUrl: null });
+    }
+  }, [socket]);
+
+  const handleTriggerSnapshotUpload = useCallback(() => {
+    snapshotInputRef.current?.click();
+  }, []);
+
+  const handleSnapshotFileChange = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+
+      if (!file.type.startsWith('image/')) {
+        addToast({
+          variant: 'warning',
+          title: 'Invalid file',
+          description: 'Please choose a screenshot or photo image.',
+        });
+        return;
+      }
+
+      try {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onerror = () => reject(new Error('Could not read selected image.'));
+          reader.onload = () => {
+            const img = new Image();
+            img.onerror = () => reject(new Error('Unsupported image format.'));
+            img.onload = () => {
+              const maxDim = 1440;
+              let { width, height } = img;
+              if (width > maxDim || height > maxDim) {
+                const scale = maxDim / Math.max(width, height);
+                width = Math.round(width * scale);
+                height = Math.round(height * scale);
+              }
+              const canvas = document.createElement('canvas');
+              canvas.width = width;
+              canvas.height = height;
+              const ctx = canvas.getContext('2d');
+              if (!ctx) {
+                reject(new Error('Canvas context unavailable.'));
+                return;
+              }
+              ctx.drawImage(img, 0, 0, width, height);
+              resolve(canvas.toDataURL('image/jpeg', 0.84));
+            };
+            img.src = String(reader.result);
+          };
+          reader.readAsDataURL(file);
+        });
+
+        setSharedSnapshot({ imageDataUrl: dataUrl, fromName: customerSession?.displayName });
+        if (socket && socket.connected) {
+          socket.emit('stage:snapshot', { imageDataUrl: dataUrl });
+        }
+        addToast({
+          variant: 'success',
+          title: 'Screenshot shared',
+          description: 'Your engineer can now view and highlight directly on it.',
+        });
+      } catch (err: any) {
+        addToast({
+          variant: 'error',
+          title: 'Upload failed',
+          description: err?.message || 'Unable to process image.',
+        });
+      }
+    },
+    [addToast, customerSession?.displayName, socket]
+  );
+
+  const handleStartLiveScreenOrCamera = useCallback(
+    async (mode: 'screen' | 'camera') => {
+      handleClearSnapshot();
+      if (mode === 'camera') {
+        await webrtc.startCameraShare('environment');
+      } else {
+        await webrtc.startScreenShare();
+      }
+    },
+    [handleClearSnapshot, webrtc]
   );
 
   useEffect(() => {
@@ -529,12 +639,23 @@ export function LiveSessionPage() {
       {/* Main Stage + Participants Sidebar */}
       <div className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-4 p-4 sm:p-6 lg:flex-row">
         <div className="flex flex-1 flex-col gap-4 min-w-0">
+          <input
+            ref={snapshotInputRef}
+            type="file"
+            accept="image/*"
+            onChange={handleSnapshotFileChange}
+            className="hidden"
+          />
+
           <VideoStage
             role={role}
             remoteScreenStream={webrtc.remoteScreenStream}
             localScreenStream={webrtc.localScreenStream}
             localCameraStream={webrtc.localCameraStream}
             remoteAudioStream={webrtc.remoteAudioStream}
+            sharedSnapshot={sharedSnapshot}
+            shareSourceMode={webrtc.shareSourceMode}
+            screenShareUnsupported={webrtc.screenShareUnsupported}
             isWaitingForPeer={isWaitingForPeer}
             peerName={peer?.displayName}
             peerClientType={peer?.clientType || 'browser'}
@@ -550,21 +671,30 @@ export function LiveSessionPage() {
             onRequestControl={handleRequestControl}
             onReleaseControl={handleReleaseControl}
             onSendControlInput={handleSendControlInput}
-            onStartScreenShare={webrtc.startScreenShare}
+            onStartScreenShare={() => handleStartLiveScreenOrCamera('screen')}
+            onStartCameraShare={() => handleStartLiveScreenOrCamera('camera')}
+            onFlipShareCamera={webrtc.flipShareCamera}
             onStopScreenShare={webrtc.stopScreenShare}
+            onTriggerSnapshotUpload={handleTriggerSnapshotUpload}
+            onClearSnapshot={handleClearSnapshot}
           />
 
           <SessionControlBar
             role={role}
             isScreenSharing={webrtc.isScreenSharing}
+            shareSourceMode={webrtc.shareSourceMode}
+            screenShareUnsupported={webrtc.screenShareUnsupported}
             isMicEnabled={webrtc.isMicEnabled}
             isCameraEnabled={webrtc.isCameraEnabled}
             isFullscreen={isFullscreen}
             quality={webrtc.quality}
             rttMs={webrtc.rttMs}
             durationFormatted={sessionTimer.formatted}
-            onStartScreenShare={webrtc.startScreenShare}
+            onStartScreenShare={() => handleStartLiveScreenOrCamera('screen')}
+            onStartCameraShare={() => handleStartLiveScreenOrCamera('camera')}
+            onFlipShareCamera={webrtc.flipShareCamera}
             onStopScreenShare={webrtc.stopScreenShare}
+            onTriggerSnapshotUpload={handleTriggerSnapshotUpload}
             onToggleMic={webrtc.toggleMic}
             onToggleCamera={webrtc.toggleCamera}
             onToggleFullscreen={handleToggleFullscreen}

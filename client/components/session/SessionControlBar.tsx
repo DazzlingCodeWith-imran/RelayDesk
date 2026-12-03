@@ -1,4 +1,6 @@
 import {
+  Camera,
+  ImagePlus,
   Maximize2,
   Mic,
   MicOff,
@@ -6,6 +8,7 @@ import {
   MonitorOff,
   MonitorUp,
   PhoneOff,
+  RefreshCw,
   Video,
   VideoOff,
   Wifi,
@@ -16,6 +19,8 @@ import { cn } from '../../utilities/format.ts';
 interface SessionControlBarProps {
   role: 'customer' | 'engineer';
   isScreenSharing: boolean;
+  shareSourceMode: 'screen' | 'camera' | null;
+  screenShareUnsupported: boolean;
   isMicEnabled: boolean;
   isCameraEnabled: boolean;
   isFullscreen: boolean;
@@ -23,7 +28,10 @@ interface SessionControlBarProps {
   rttMs: number | null;
   durationFormatted: string;
   onStartScreenShare: () => void;
+  onStartCameraShare: () => void;
+  onFlipShareCamera: () => void;
   onStopScreenShare: () => void;
+  onTriggerSnapshotUpload: () => void;
   onToggleMic: () => void;
   onToggleCamera: () => void;
   onToggleFullscreen: () => void;
@@ -41,6 +49,8 @@ const qualityLabels: Record<ConnectionQuality, { label: string; color: string }>
 export function SessionControlBar({
   role,
   isScreenSharing,
+  shareSourceMode,
+  screenShareUnsupported,
   isMicEnabled,
   isCameraEnabled,
   isFullscreen,
@@ -48,7 +58,10 @@ export function SessionControlBar({
   rttMs,
   durationFormatted,
   onStartScreenShare,
+  onStartCameraShare,
+  onFlipShareCamera,
   onStopScreenShare,
+  onTriggerSnapshotUpload,
   onToggleMic,
   onToggleCamera,
   onToggleFullscreen,
@@ -81,28 +94,57 @@ export function SessionControlBar({
       {/* Primary Media Controls */}
       <div className="flex flex-wrap items-center gap-2">
         {role === 'customer' && (
-          <button
-            type="button"
-            onClick={isScreenSharing ? onStopScreenShare : onStartScreenShare}
-            className={cn(
-              'inline-flex min-h-[42px] items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 cursor-pointer whitespace-nowrap shrink-0',
-              isScreenSharing
-                ? 'bg-amber-500/20 text-amber-200 border border-amber-400/40 hover:bg-amber-500/30'
-                : 'bg-[#4F46E5] text-white hover:bg-[#4338CA]'
-            )}
-          >
+          <>
             {isScreenSharing ? (
               <>
-                <MonitorOff className="h-4 w-4" />
-                <span>Stop Screen Share</span>
+                <button
+                  type="button"
+                  onClick={onStopScreenShare}
+                  className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-amber-400/40 bg-amber-500/20 px-3.5 py-2 text-xs font-semibold text-amber-200 transition-colors hover:bg-amber-500/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <MonitorOff className="h-4 w-4" />
+                  <span>{shareSourceMode === 'camera' ? 'Stop Camera' : 'Stop Share'}</span>
+                </button>
+                {shareSourceMode === 'camera' && (
+                  <button
+                    type="button"
+                    onClick={onFlipShareCamera}
+                    className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-xs font-medium text-slate-200 transition-colors hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <RefreshCw className="h-4 w-4" />
+                    <span>Flip</span>
+                  </button>
+                )}
               </>
+            ) : screenShareUnsupported ? (
+              <button
+                type="button"
+                onClick={onStartCameraShare}
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#4F46E5] px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#4338CA] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Camera className="h-4 w-4" />
+                <span>Share Camera</span>
+              </button>
             ) : (
-              <>
+              <button
+                type="button"
+                onClick={onStartScreenShare}
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#4F46E5] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#4338CA] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 cursor-pointer whitespace-nowrap shrink-0"
+              >
                 <MonitorUp className="h-4 w-4" />
                 <span>Share Screen</span>
-              </>
+              </button>
             )}
-          </button>
+
+            <button
+              type="button"
+              onClick={onTriggerSnapshotUpload}
+              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-xs font-medium text-slate-200 transition-colors hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <ImagePlus className="h-4 w-4 text-indigo-300" />
+              <span>Screenshot</span>
+            </button>
+          </>
         )}
 
         <button
@@ -121,21 +163,23 @@ export function SessionControlBar({
           <span className="hidden sm:inline">{isMicEnabled ? 'Mic On' : 'Mic Off'}</span>
         </button>
 
-        <button
-          type="button"
-          onClick={onToggleCamera}
-          aria-pressed={isCameraEnabled}
-          aria-label={isCameraEnabled ? 'Turn off camera' : 'Turn on camera'}
-          className={cn(
-            'inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 cursor-pointer whitespace-nowrap shrink-0',
-            isCameraEnabled
-              ? 'border-indigo-400/40 bg-indigo-500/20 text-indigo-100'
-              : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'
-          )}
-        >
-          {isCameraEnabled ? <Video className="h-4 w-4" /> : <VideoOff className="h-4 w-4" />}
-          <span className="hidden sm:inline">{isCameraEnabled ? 'Cam On' : 'Cam Off'}</span>
-        </button>
+        {!(role === 'customer' && shareSourceMode === 'camera') && (
+          <button
+            type="button"
+            onClick={onToggleCamera}
+            aria-pressed={isCameraEnabled}
+            aria-label={isCameraEnabled ? 'Turn off camera' : 'Turn on camera'}
+            className={cn(
+              'inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 cursor-pointer whitespace-nowrap shrink-0',
+              isCameraEnabled
+                ? 'border-indigo-400/40 bg-indigo-500/20 text-indigo-100'
+                : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'
+            )}
+          >
+            {isCameraEnabled ? <Video className="h-4 w-4" /> : <VideoOff className="h-4 w-4" />}
+            <span className="hidden sm:inline">{isCameraEnabled ? 'Cam On' : 'Cam Off'}</span>
+          </button>
+        )}
 
         <button
           type="button"

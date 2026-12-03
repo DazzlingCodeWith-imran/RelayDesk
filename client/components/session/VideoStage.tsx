@@ -1,16 +1,20 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Camera,
   Eraser,
   Hand,
+  ImagePlus,
   Info,
   Laptop,
   Monitor,
   MonitorUp,
   MousePointer2,
   PenTool,
+  RefreshCw,
   ShieldAlert,
   ShieldCheck,
   UserCheck,
+  X,
 } from 'lucide-react';
 import { cn } from '../../utilities/format.ts';
 import { Button } from '../ui/Button.tsx';
@@ -54,6 +58,9 @@ interface VideoStageProps {
   localScreenStream: MediaStream | null;
   localCameraStream: MediaStream | null;
   remoteAudioStream: MediaStream | null;
+  sharedSnapshot?: { imageDataUrl: string; fromName?: string } | null;
+  shareSourceMode?: 'screen' | 'camera' | null;
+  screenShareUnsupported?: boolean;
   isWaitingForPeer: boolean;
   peerName?: string;
   peerClientType?: 'browser' | 'desktop-agent';
@@ -70,7 +77,11 @@ interface VideoStageProps {
   onReleaseControl?: () => void;
   onSendControlInput?: (evt: RemoteInputEvent) => void;
   onStartScreenShare: () => void;
+  onStartCameraShare?: () => void;
+  onFlipShareCamera?: () => void;
   onStopScreenShare: () => void;
+  onTriggerSnapshotUpload?: () => void;
+  onClearSnapshot?: () => void;
 }
 
 type ToolMode = 'control' | 'pointer' | 'draw';
@@ -96,6 +107,9 @@ export function VideoStage({
   localScreenStream,
   localCameraStream,
   remoteAudioStream,
+  sharedSnapshot = null,
+  shareSourceMode = null,
+  screenShareUnsupported = false,
   isWaitingForPeer,
   peerName,
   peerClientType = 'browser',
@@ -112,9 +126,14 @@ export function VideoStage({
   onReleaseControl,
   onSendControlInput,
   onStartScreenShare,
+  onStartCameraShare,
+  onFlipShareCamera,
   onStopScreenShare,
+  onTriggerSnapshotUpload,
+  onClearSnapshot,
 }: VideoStageProps) {
   const mainVideoRef = useRef<HTMLVideoElement | null>(null);
+  const snapshotImgRef = useRef<HTMLImageElement | null>(null);
   const pipVideoRef = useRef<HTMLVideoElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const stageWrapperRef = useRef<HTMLDivElement | null>(null);
@@ -154,12 +173,16 @@ export function VideoStage({
 
   const primaryStream =
     role === 'engineer' ? remoteScreenStream : localScreenStream || remoteScreenStream;
+  const hasVisualStage = Boolean(primaryStream || sharedSnapshot?.imageDataUrl);
 
   useEffect(() => {
     const el = mainVideoRef.current;
     if (!el) return;
     if (el.srcObject !== primaryStream) {
       el.srcObject = primaryStream;
+    }
+    if (primaryStream) {
+      el.play().catch(() => {});
     }
   }, [primaryStream]);
 
@@ -177,18 +200,26 @@ export function VideoStage({
     if (el.srcObject !== remoteAudioStream) {
       el.srcObject = remoteAudioStream;
     }
+    if (remoteAudioStream) {
+      el.play().catch(() => {});
+    }
   }, [remoteAudioStream]);
 
   const updateVideoBounds = useCallback(() => {
-    const video = mainVideoRef.current;
     const wrapper = stageWrapperRef.current;
-    if (!video || !wrapper || !video.videoWidth || !video.videoHeight) {
+    const video = mainVideoRef.current;
+    const img = snapshotImgRef.current;
+
+    const mediaWidth = primaryStream ? video?.videoWidth : img?.naturalWidth;
+    const mediaHeight = primaryStream ? video?.videoHeight : img?.naturalHeight;
+
+    if (!wrapper || !mediaWidth || !mediaHeight) {
       setVideoBounds(null);
       return;
     }
 
     const wrapRect = wrapper.getBoundingClientRect();
-    const videoRatio = video.videoWidth / video.videoHeight;
+    const videoRatio = mediaWidth / mediaHeight;
     const wrapRatio = wrapRect.width / wrapRect.height;
 
     let width = wrapRect.width;
@@ -207,13 +238,13 @@ export function VideoStage({
     }
 
     setVideoBounds({ left, top, width, height });
-  }, []);
+  }, [primaryStream]);
 
   useEffect(() => {
     updateVideoBounds();
     window.addEventListener('resize', updateVideoBounds);
     return () => window.removeEventListener('resize', updateVideoBounds);
-  }, [primaryStream, updateVideoBounds]);
+  }, [primaryStream, sharedSnapshot, updateVideoBounds]);
 
   const toNormalizedCoords = (clientX: number, clientY: number) => {
     const overlay = stageWrapperRef.current;
@@ -233,8 +264,9 @@ export function VideoStage({
     return { x: relX, y: relY };
   };
 
-  const canInteract = role === 'engineer' && Boolean(primaryStream);
-  const isRemoteControlling = canInteract && controlGranted && toolMode === 'control';
+  const canInteract = role === 'engineer' && hasVisualStage;
+  const isRemoteControlling =
+    Boolean(primaryStream) && role === 'engineer' && controlGranted && toolMode === 'control';
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!canInteract) return;
@@ -457,9 +489,9 @@ export function VideoStage({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {role === 'engineer' && primaryStream && (
+          {role === 'engineer' && hasVisualStage && (
             <>
-              {peerClientType === 'desktop-agent' ? (
+              {primaryStream && peerClientType === 'desktop-agent' ? (
                 controlGranted ? (
                   <button
                     type="button"
@@ -484,7 +516,7 @@ export function VideoStage({
                     </span>
                   </button>
                 )
-              ) : (
+              ) : primaryStream ? (
                 <a
                   href="/api/desktop-agent/download"
                   download="relaydesk-desktop-agent.zip"
@@ -493,10 +525,10 @@ export function VideoStage({
                   <Laptop className="h-3 w-3" />
                   <span>Get Desktop Agent for OS Control</span>
                 </a>
-              )}
+              ) : null}
 
               <div className="flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 p-0.5">
-                {controlGranted && (
+                {controlGranted && primaryStream && (
                   <button
                     type="button"
                     onClick={() => setToolMode('control')}
@@ -552,24 +584,56 @@ export function VideoStage({
           )}
 
           {role === 'customer' && localScreenStream && (
-            <button
-              type="button"
-              onClick={onStopScreenShare}
-              className="rounded-md border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 text-xs font-medium text-rose-200 transition-colors hover:bg-rose-500/25 cursor-pointer whitespace-nowrap"
-            >
-              Stop Sharing
-            </button>
+            <>
+              {shareSourceMode === 'camera' && (
+                <button
+                  type="button"
+                  onClick={onFlipShareCamera}
+                  className="inline-flex items-center gap-1 rounded-md border border-white/15 bg-white/10 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-white/15 cursor-pointer whitespace-nowrap"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  <span>Flip Camera</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onStopScreenShare}
+                className="rounded-md border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 text-xs font-medium text-rose-200 transition-colors hover:bg-rose-500/25 cursor-pointer whitespace-nowrap"
+              >
+                {shareSourceMode === 'camera' ? 'Stop Camera' : 'Stop Sharing'}
+              </button>
+            </>
+          )}
+
+          {role === 'customer' && !localScreenStream && sharedSnapshot?.imageDataUrl && (
+            <>
+              <button
+                type="button"
+                onClick={onTriggerSnapshotUpload}
+                className="inline-flex items-center gap-1 rounded-md border border-indigo-400/35 bg-indigo-500/15 px-2.5 py-1 text-xs font-medium text-indigo-200 transition-colors hover:bg-indigo-500/25 cursor-pointer whitespace-nowrap"
+              >
+                <ImagePlus className="h-3 w-3" />
+                <span>New Screenshot</span>
+              </button>
+              <button
+                type="button"
+                onClick={onClearSnapshot}
+                className="inline-flex items-center gap-1 rounded-md border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 text-xs font-medium text-rose-200 transition-colors hover:bg-rose-500/25 cursor-pointer whitespace-nowrap"
+              >
+                <X className="h-3 w-3" />
+                <span>Clear</span>
+              </button>
+            </>
           )}
         </div>
       </div>
 
       {showBrowserNote && (
         <div className="border-b border-indigo-500/20 bg-indigo-950/50 px-4 py-2.5 text-xs leading-relaxed text-indigo-100">
-          When a customer connects using the <strong className="text-white">RelayDesk Desktop Agent</strong>,
-          you can click <strong className="text-white">Request Remote Control</strong> to click and type
-          directly inside desktop apps like Tally. When connected via browser only, use{' '}
-          <strong className="text-white">Point</strong> and <strong className="text-white">Highlight</strong>{' '}
-          to guide them.
+          On Windows/Mac, connect with the <strong className="text-white">RelayDesk Desktop Agent</strong> for full
+          mouse &amp; keyboard control inside Tally. On mobile browsers (Android/iOS), full OS screen capture is
+          restricted by mobile browsers—use <strong className="text-white">Live Camera Share</strong> or{' '}
+          <strong className="text-white">Share Screenshot</strong> so your engineer can guide you with live pointers.
         </div>
       )}
 
@@ -587,21 +651,32 @@ export function VideoStage({
         onBlur={releaseHeldKeys}
         onPointerLeave={handlePointerLeave}
         className={cn(
-          'relative flex flex-1 items-center justify-center min-h-[340px] sm:min-h-[460px] select-none focus:outline-none',
+          'relative flex flex-1 items-center justify-center min-h-[260px] sm:min-h-[460px] select-none focus:outline-none',
+          canInteract && 'touch-none',
           isRemoteControlling && 'ring-2 ring-inset ring-emerald-500/60 cursor-default',
           canInteract && !isRemoteControlling && (toolMode === 'draw' ? 'cursor-crosshair' : 'cursor-pointer')
         )}
       >
-        {primaryStream ? (
+        {hasVisualStage ? (
           <>
-            <video
-              ref={mainVideoRef}
-              autoPlay
-              playsInline
-              muted={role === 'customer'}
-              onLoadedMetadata={updateVideoBounds}
-              className="h-full max-h-[72vh] w-full object-contain bg-black"
-            />
+            {primaryStream ? (
+              <video
+                ref={mainVideoRef}
+                autoPlay
+                playsInline
+                muted
+                onLoadedMetadata={updateVideoBounds}
+                className="h-full max-h-[65vh] sm:max-h-[72vh] w-full object-contain bg-black"
+              />
+            ) : (
+              <img
+                ref={snapshotImgRef}
+                src={sharedSnapshot!.imageDataUrl}
+                alt="Shared support screenshot"
+                onLoad={updateVideoBounds}
+                className="h-full max-h-[65vh] sm:max-h-[72vh] w-full object-contain bg-black"
+              />
+            )}
 
             {videoBounds && (
               <div
@@ -710,30 +785,71 @@ export function VideoStage({
             </p>
           </div>
         ) : (
-          <div className="mx-auto max-w-md px-6 py-12 text-center">
+          <div className="mx-auto max-w-md px-5 py-10 text-center">
             <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-white/10 bg-white/5 text-indigo-300">
-              <Monitor className="h-7 w-7" />
+              {role === 'customer' && screenShareUnsupported ? (
+                <Camera className="h-7 w-7" />
+              ) : (
+                <Monitor className="h-7 w-7" />
+              )}
             </div>
             <h2 className="font-display text-xl font-semibold text-white">
               {role === 'customer'
-                ? 'Ready to share your screen'
+                ? screenShareUnsupported
+                  ? 'Share via Live Camera or Screenshot'
+                  : 'Ready to share your screen'
                 : `${peerName || 'Customer'} is connected`}
             </h2>
             <p className="mt-2 text-sm leading-relaxed text-slate-400">
               {role === 'customer'
-                ? 'Click "Share Screen" below and select your Tally window or full display. Your engineer can point and highlight directly on your view to guide you.'
-                : 'Ask the customer to click "Share Screen" on their device (or connect via RelayDesk Desktop Agent for full mouse & keyboard control).'}
+                ? screenShareUnsupported
+                  ? 'Mobile browsers block live screen capture of other phone apps. Stream your rear camera to show your laptop/screen, or upload a phone screenshot for live engineer guidance.'
+                  : 'Click "Share Screen" below and select your Tally window or full display. Your engineer can point and highlight directly on your view to guide you.'
+                : 'Ask the customer to share their screen, live camera, or screenshot so you can guide them.'}
             </p>
             {role === 'customer' && (
-              <div className="mt-6">
-                <Button
-                  variant="primary"
-                  size="lg"
-                  icon={<MonitorUp className="h-4 w-4" />}
-                  onClick={onStartScreenShare}
-                >
-                  Share Screen
-                </Button>
+              <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                {screenShareUnsupported ? (
+                  <>
+                    <Button
+                      variant="primary"
+                      size="lg"
+                      icon={<Camera className="h-4 w-4" />}
+                      onClick={onStartCameraShare}
+                    >
+                      Share Rear Camera
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="lg"
+                      className="border-white/20 bg-white/5 text-white hover:bg-white/10"
+                      icon={<ImagePlus className="h-4 w-4" />}
+                      onClick={onTriggerSnapshotUpload}
+                    >
+                      Share Screenshot
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <Button
+                      variant="primary"
+                      size="lg"
+                      icon={<MonitorUp className="h-4 w-4" />}
+                      onClick={onStartScreenShare}
+                    >
+                      Share Screen
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="lg"
+                      className="border-white/20 bg-white/5 text-white hover:bg-white/10"
+                      icon={<ImagePlus className="h-4 w-4" />}
+                      onClick={onTriggerSnapshotUpload}
+                    >
+                      Screenshot
+                    </Button>
+                  </>
+                )}
               </div>
             )}
           </div>
