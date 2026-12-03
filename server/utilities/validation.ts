@@ -56,4 +56,5 @@ export const joinSessionCustomerSchema = z.object({
   acceptedTerms: z.literal(true, {
     message: 'You must accept the remote support terms to connect',
   }),
+  clientType: z.enum(['browser', 'desktop-agent']).optional().default('browser'),
 });

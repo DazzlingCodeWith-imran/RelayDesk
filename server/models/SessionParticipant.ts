@@ -2,12 +2,15 @@ import mongoose, { Document, Schema, Types } from 'mongoose';
 
 export type ParticipantRole = 'customer' | 'engineer';
 export type ConnectionState = 'waiting' | 'connected' | 'disconnected';
+export type ClientType = 'browser' | 'desktop-agent';
 
 export interface ISessionParticipant extends Document {
   session: Types.ObjectId;
   user?: Types.ObjectId;
   displayName: string;
   role: ParticipantRole;
+  clientType: ClientType;
+  controlGranted: boolean;
   socketId: string;
   connectionState: ConnectionState;
   isScreenSharing: boolean;
@@ -43,6 +46,15 @@ const sessionParticipantSchema = new Schema<ISessionParticipant>(
       type: String,
       enum: ['customer', 'engineer'],
       required: true,
+    },
+    clientType: {
+      type: String,
+      enum: ['browser', 'desktop-agent'],
+      default: 'browser',
+    },
+    controlGranted: {
+      type: Boolean,
+      default: false,
     },
     socketId: {
       type: String,

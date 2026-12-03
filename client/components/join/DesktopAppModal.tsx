@@ -23,65 +23,55 @@ export function DesktopAppModal({ open, onClose }: DesktopAppModalProps) {
     });
   };
 
-  const downloadShortcutConfig = () => {
-    const content = [
-      'RelayDesk Browser Support Readiness Report',
-      `Generated: ${new Date().toISOString()}`,
-      `Join URL: ${window.location.origin}/join`,
-      `WebRTC Support: ${typeof RTCPeerConnection !== 'undefined' ? 'Available' : 'Unavailable'}`,
-      `Screen Capture API: ${typeof navigator.mediaDevices?.getDisplayMedia === 'function' ? 'Available' : 'Unavailable'}`,
-      `Secure Context (HTTPS/Localhost): ${window.isSecureContext ? 'Yes' : 'No'}`,
-      '',
-      'Capabilities:',
-      '- Browser Mode: Encrypted WebRTC Screen Sharing + Real-Time Guided Pointer & Annotations.',
-      '- Note: Web browsers prohibit websites from directly controlling OS mouse/keyboard inside desktop apps like Tally.',
-    ].join('\n');
-
-    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
+  const downloadDesktopAgentBundle = () => {
     const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = 'relaydesk-browser-readiness.txt';
+    anchor.href = '/api/desktop-agent/download';
+    anchor.download = 'relaydesk-desktop-agent.zip';
     anchor.click();
-    URL.revokeObjectURL(url);
   };
 
   return (
     <Modal
       open={open}
       onClose={onClose}
-      title="RelayDesk Browser & Desktop Support"
-      description="Zero-install browser sessions with live guided pointer are ready immediately."
+      title="RelayDesk Desktop Agent & Browser Mode"
+      description="Download the Desktop Agent for full mouse & keyboard control, or continue in browser for instant view + guided pointer."
       maxWidthClass="max-w-lg"
     >
       <div className="space-y-4">
-        <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+        <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-4">
           <div className="flex items-start gap-3">
-            <MousePointer2 className="mt-0.5 h-5 w-5 text-indigo-600 shrink-0" />
-            <div className="space-y-1 text-sm">
+            <Laptop className="mt-0.5 h-5 w-5 text-indigo-600 shrink-0" />
+            <div className="space-y-1.5 text-sm">
               <p className="font-semibold text-slate-900">
-                Browser Screen Share + Live Guided Pointer (Active Now)
+                RelayDesk Desktop Agent (Full Remote Mouse &amp; Keyboard)
               </p>
               <p className="text-xs leading-relaxed text-slate-600">
-                Your browser connects immediately over encrypted WebRTC without installing
-                software. Engineers can point, click-highlight, and draw directly over your
-                shared screen (such as Tally) so you know exact steps to take.
+                Needed when your support engineer must click or type directly inside
+                desktop apps like Tally. Extract the downloaded bundle and run{' '}
+                <code className="rounded bg-white px-1 py-0.5 font-mono text-[11px] text-slate-800 border border-slate-200">
+                  npm install &amp;&amp; npm start
+                </code>{' '}
+                (or{' '}
+                <code className="rounded bg-white px-1 py-0.5 font-mono text-[11px] text-slate-800 border border-slate-200">
+                  npm run build:win
+                </code>{' '}
+                to build a standalone Windows <code className="font-mono">.exe</code>).
               </p>
             </div>
           </div>
         </div>
 
-        <div className="rounded-xl border border-slate-200 bg-white p-4">
+        <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
           <div className="flex items-start gap-3">
-            <Laptop className="mt-0.5 h-5 w-5 text-slate-500 shrink-0" />
+            <MousePointer2 className="mt-0.5 h-5 w-5 text-slate-600 shrink-0" />
             <div className="space-y-1 text-sm">
               <p className="font-semibold text-slate-900">
-                About Direct OS Mouse & Keyboard Control
+                Instant Browser Mode (Zero Install)
               </p>
               <p className="text-xs leading-relaxed text-slate-600">
-                For your security, web browsers sandbox all websites and block remote mouse
-                or keyboard injection into desktop applications like Tally. Direct OS
-                control requires a signed native Windows/macOS desktop client.
+                No installation required. Your engineer sees your shared screen and guides
+                you with a live laser pointer and screen highlights.
               </p>
             </div>
           </div>
@@ -92,7 +82,7 @@ export function DesktopAppModal({ open, onClose }: DesktopAppModalProps) {
             <div className="flex items-center gap-2">
               <ShieldCheck className="h-4 w-4 text-slate-600" />
               <span className="text-sm font-medium text-slate-900">
-                System Readiness Verification
+                Browser Readiness Verification
               </span>
             </div>
             <Button variant="outline" size="sm" onClick={runCompatibilityCheck}>
@@ -126,14 +116,14 @@ export function DesktopAppModal({ open, onClose }: DesktopAppModalProps) {
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
           <Button
-            variant="outline"
+            variant="primary"
             size="sm"
             icon={<Download className="h-3.5 w-3.5" />}
-            onClick={downloadShortcutConfig}
+            onClick={downloadDesktopAgentBundle}
           >
-            Download Readiness Report
+            Download Desktop Agent (.zip)
           </Button>
-          <Button variant="primary" size="sm" onClick={onClose}>
+          <Button variant="outline" size="sm" onClick={onClose}>
             Continue in Browser
           </Button>
         </div>

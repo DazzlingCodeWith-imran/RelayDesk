@@ -1,12 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Eraser,
+  Hand,
   Info,
+  Laptop,
   Monitor,
   MonitorUp,
   MousePointer2,
   PenTool,
   ShieldAlert,
+  ShieldCheck,
   UserCheck,
 } from 'lucide-react';
 import { cn } from '../../utilities/format.ts';
@@ -33,6 +36,18 @@ export interface AnnotationStroke {
   fromName?: string;
 }
 
+export interface RemoteInputEvent {
+  type: 'mousemove' | 'mousedown' | 'mouseup' | 'dblclick' | 'wheel' | 'keydown' | 'keyup';
+  x?: number;
+  y?: number;
+  button?: 'left' | 'right' | 'middle';
+  deltaX?: number;
+  deltaY?: number;
+  key?: string;
+  code?: string;
+  modifiers?: string[];
+}
+
 interface VideoStageProps {
   role: 'customer' | 'engineer';
   remoteScreenStream: MediaStream | null;
@@ -41,6 +56,9 @@ interface VideoStageProps {
   remoteAudioStream: MediaStream | null;
   isWaitingForPeer: boolean;
   peerName?: string;
+  peerClientType?: 'browser' | 'desktop-agent';
+  controlGranted: boolean;
+  controlRequestedPending?: boolean;
   remotePointer: RemotePointerState | null;
   clickRipples: ClickRipple[];
   strokes: AnnotationStroke[];
@@ -48,11 +66,29 @@ interface VideoStageProps {
   onPointerClick?: (x: number, y: number) => void;
   onStrokeComplete?: (stroke: AnnotationStroke) => void;
   onClearAnnotations?: () => void;
+  onRequestControl?: () => void;
+  onReleaseControl?: () => void;
+  onSendControlInput?: (evt: RemoteInputEvent) => void;
   onStartScreenShare: () => void;
   onStopScreenShare: () => void;
 }
 
-type ToolMode = 'pointer' | 'draw';
+type ToolMode = 'control' | 'pointer' | 'draw';
+
+function mapMouseButton(btn: number): 'left' | 'right' | 'middle' {
+  if (btn === 2) return 'right';
+  if (btn === 1) return 'middle';
+  return 'left';
+}
+
+function getModifiers(e: React.KeyboardEvent): string[] {
+  const mods: string[] = [];
+  if (e.ctrlKey) mods.push('Control');
+  if (e.altKey) mods.push('Alt');
+  if (e.shiftKey) mods.push('Shift');
+  if (e.metaKey) mods.push('Meta');
+  return mods;
+}
 
 export function VideoStage({
   role,
@@ -62,6 +98,9 @@ export function VideoStage({
   remoteAudioStream,
   isWaitingForPeer,
   peerName,
+  peerClientType = 'browser',
+  controlGranted,
+  controlRequestedPending = false,
   remotePointer,
   clickRipples,
   strokes,
@@ -69,6 +108,9 @@ export function VideoStage({
   onPointerClick,
   onStrokeComplete,
   onClearAnnotations,
+  onRequestControl,
+  onReleaseControl,
+  onSendControlInput,
   onStartScreenShare,
   onStopScreenShare,
 }: VideoStageProps) {
@@ -84,12 +126,31 @@ export function VideoStage({
 
   const isDrawingRef = useRef(false);
   const lastPointerEmitRef = useRef(0);
+  const lastControlMoveRef = useRef(0);
+  const lastWheelEmitRef = useRef(0);
+  const heldKeysRef = useRef<Map<string, { key: string; code?: string }>>(new Map());
+  const prevControlGrantedRef = useRef(controlGranted);
+
   const [videoBounds, setVideoBounds] = useState<{
     left: number;
     top: number;
     width: number;
     height: number;
   } | null>(null);
+
+  // Automatically switch engineer to 'control' mode only on controlGranted state transitions
+  useEffect(() => {
+    if (role !== 'engineer') return;
+    const wasGranted = prevControlGrantedRef.current;
+    prevControlGrantedRef.current = controlGranted;
+
+    if (!wasGranted && controlGranted) {
+      setToolMode('control');
+      stageWrapperRef.current?.focus();
+    } else if (wasGranted && !controlGranted) {
+      setToolMode((prev) => (prev === 'control' ? 'pointer' : prev));
+    }
+  }, [controlGranted, role]);
 
   const primaryStream =
     role === 'engineer' ? remoteScreenStream : localScreenStream || remoteScreenStream;
@@ -118,7 +179,6 @@ export function VideoStage({
     }
   }, [remoteAudioStream]);
 
-  // Compute exact rendered video content box inside object-contain container
   const updateVideoBounds = useCallback(() => {
     const video = mainVideoRef.current;
     const wrapper = stageWrapperRef.current;
@@ -174,6 +234,7 @@ export function VideoStage({
   };
 
   const canInteract = role === 'engineer' && Boolean(primaryStream);
+  const isRemoteControlling = canInteract && controlGranted && toolMode === 'control';
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!canInteract) return;
@@ -183,6 +244,15 @@ export function VideoStage({
       return;
     }
     setLocalCursor(coords);
+
+    if (isRemoteControlling) {
+      const now = performance.now();
+      if (now - lastControlMoveRef.current >= 22) {
+        lastControlMoveRef.current = now;
+        onSendControlInput?.({ type: 'mousemove', x: coords.x, y: coords.y });
+      }
+      return;
+    }
 
     if (toolMode === 'draw' && isDrawingRef.current) {
       setDraftStroke((prev) => [...prev, coords]);
@@ -197,8 +267,20 @@ export function VideoStage({
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!canInteract) return;
+    stageWrapperRef.current?.focus();
     const coords = toNormalizedCoords(e.clientX, e.clientY);
     if (!coords) return;
+
+    if (isRemoteControlling) {
+      e.preventDefault();
+      onSendControlInput?.({
+        type: 'mousedown',
+        x: coords.x,
+        y: coords.y,
+        button: mapMouseButton(e.button),
+      });
+      return;
+    }
 
     if (toolMode === 'draw') {
       isDrawingRef.current = true;
@@ -208,8 +290,21 @@ export function VideoStage({
     }
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!canInteract) return;
+    if (isRemoteControlling) {
+      const coords = toNormalizedCoords(e.clientX, e.clientY);
+      if (coords) {
+        onSendControlInput?.({
+          type: 'mouseup',
+          x: coords.x,
+          y: coords.y,
+          button: mapMouseButton(e.button),
+        });
+      }
+      return;
+    }
+
     if (toolMode === 'draw' && isDrawingRef.current) {
       isDrawingRef.current = false;
       if (draftStroke.length >= 2) {
@@ -223,12 +318,99 @@ export function VideoStage({
     }
   };
 
+  const handleDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!isRemoteControlling) return;
+    const coords = toNormalizedCoords(e.clientX, e.clientY);
+    if (!coords) return;
+    e.preventDefault();
+    onSendControlInput?.({
+      type: 'dblclick',
+      x: coords.x,
+      y: coords.y,
+      button: 'left',
+    });
+  };
+
+  const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (isRemoteControlling) {
+      e.preventDefault();
+    }
+  };
+
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (!isRemoteControlling) return;
+    const now = performance.now();
+    if (now - lastWheelEmitRef.current < 35) return;
+    lastWheelEmitRef.current = now;
+    const coords = toNormalizedCoords(e.clientX, e.clientY);
+    onSendControlInput?.({
+      type: 'wheel',
+      x: coords?.x ?? 0.5,
+      y: coords?.y ?? 0.5,
+      deltaX: Math.round(e.deltaX),
+      deltaY: Math.round(e.deltaY),
+    });
+  };
+
+  const releaseHeldKeys = useCallback(() => {
+    if (heldKeysRef.current.size === 0) return;
+    heldKeysRef.current.forEach((entry) => {
+      onSendControlInput?.({
+        type: 'keyup',
+        key: entry.key,
+        code: entry.code,
+        modifiers: [],
+      });
+    });
+    heldKeysRef.current.clear();
+  }, [onSendControlInput]);
+
+  useEffect(() => {
+    if (!isRemoteControlling) {
+      releaseHeldKeys();
+    }
+  }, [isRemoteControlling, releaseHeldKeys]);
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!isRemoteControlling) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const id = e.code || e.key;
+    heldKeysRef.current.set(id, { key: e.key, code: e.code });
+    onSendControlInput?.({
+      type: 'keydown',
+      key: e.key,
+      code: e.code,
+      modifiers: getModifiers(e),
+    });
+  };
+
+  const handleKeyUp = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!isRemoteControlling) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const id = e.code || e.key;
+    heldKeysRef.current.delete(id);
+    onSendControlInput?.({
+      type: 'keyup',
+      key: e.key,
+      code: e.code,
+      modifiers: getModifiers(e),
+    });
+  };
+
   const handlePointerLeave = () => {
     setLocalCursor(null);
-    if (canInteract) {
+    if (canInteract && !isRemoteControlling) {
       onPointerMove?.(0, 0, false);
-      if (isDrawingRef.current) {
-        handlePointerUp();
+      if (isDrawingRef.current && draftStroke.length >= 2) {
+        isDrawingRef.current = false;
+        onStrokeComplete?.({
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          points: draftStroke,
+          color: '#6366F1',
+        });
+        setDraftStroke([]);
       }
     }
   };
@@ -242,65 +424,131 @@ export function VideoStage({
     <div className="relative flex flex-1 flex-col overflow-hidden rounded-xl border border-white/10 bg-[#070B16]">
       <audio ref={audioRef} autoPlay playsInline />
 
-      {/* Stage Header: Honest browser mode disclosure + Engineer Guided Tools */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#0B1021] px-4 py-2 text-xs text-slate-300">
+      {/* Stage Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#0B1021] px-4 py-2.5 text-xs text-slate-300">
         <div className="flex items-center gap-2">
-          <ShieldAlert className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
-          <span>
-            {role === 'engineer'
-              ? 'Guided Pointer Mode — click or draw on screen to guide customer'
-              : 'View-only screen share — your engineer can point & highlight on your screen'}
-          </span>
-          <button
-            type="button"
-            onClick={() => setShowBrowserNote((prev) => !prev)}
-            aria-label="Learn about browser remote control limits"
-            className="rounded p-0.5 text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
-          >
-            <Info className="h-3.5 w-3.5" />
-          </button>
+          {controlGranted ? (
+            <>
+              <ShieldCheck className="h-4 w-4 text-emerald-400 shrink-0" />
+              <span className="font-medium text-emerald-300">
+                Remote Control Active — click &amp; type directly on customer&apos;s screen
+              </span>
+            </>
+          ) : (
+            <>
+              <ShieldAlert className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
+              <span>
+                {role === 'engineer'
+                  ? peerClientType === 'desktop-agent'
+                    ? 'Desktop Agent connected — request control or use Guided Pointer'
+                    : 'Browser Screen Share — use Point or Highlight to guide customer'
+                  : 'View-only screen share — your engineer can point & highlight on your screen'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowBrowserNote((prev) => !prev)}
+                aria-label="Learn about Desktop Agent remote control"
+                className="rounded p-0.5 text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
+              >
+                <Info className="h-3.5 w-3.5" />
+              </button>
+            </>
+          )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {role === 'engineer' && primaryStream && (
-            <div className="flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 p-0.5">
-              <button
-                type="button"
-                onClick={() => setToolMode('pointer')}
-                className={cn(
-                  'inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap',
-                  toolMode === 'pointer'
-                    ? 'bg-indigo-600 text-white'
-                    : 'text-slate-300 hover:text-white'
+            <>
+              {peerClientType === 'desktop-agent' ? (
+                controlGranted ? (
+                  <button
+                    type="button"
+                    onClick={onReleaseControl}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-rose-500/40 bg-rose-500/15 px-3 py-1.5 text-xs font-semibold text-rose-200 transition-colors hover:bg-rose-500/25 cursor-pointer whitespace-nowrap"
+                  >
+                    <Hand className="h-3.5 w-3.5" />
+                    <span>Release Control</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={onRequestControl}
+                    disabled={controlRequestedPending}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                  >
+                    <Laptop className="h-3.5 w-3.5" />
+                    <span>
+                      {controlRequestedPending
+                        ? 'Awaiting Customer Approval...'
+                        : 'Request Remote Control'}
+                    </span>
+                  </button>
+                )
+              ) : (
+                <a
+                  href="/api/desktop-agent/download"
+                  download="relaydesk-desktop-agent.zip"
+                  className="inline-flex items-center gap-1.5 rounded-md border border-indigo-400/35 bg-indigo-500/15 px-2.5 py-1 text-[11px] font-medium text-indigo-200 transition-colors hover:bg-indigo-500/25 whitespace-nowrap"
+                >
+                  <Laptop className="h-3 w-3" />
+                  <span>Get Desktop Agent for OS Control</span>
+                </a>
+              )}
+
+              <div className="flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 p-0.5">
+                {controlGranted && (
+                  <button
+                    type="button"
+                    onClick={() => setToolMode('control')}
+                    className={cn(
+                      'inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap',
+                      toolMode === 'control'
+                        ? 'bg-emerald-600 text-white'
+                        : 'text-slate-300 hover:text-white'
+                    )}
+                  >
+                    <Laptop className="h-3 w-3" />
+                    <span>Control</span>
+                  </button>
                 )}
-              >
-                <MousePointer2 className="h-3 w-3" />
-                <span>Point</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setToolMode('draw')}
-                className={cn(
-                  'inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap',
-                  toolMode === 'draw'
-                    ? 'bg-indigo-600 text-white'
-                    : 'text-slate-300 hover:text-white'
-                )}
-              >
-                <PenTool className="h-3 w-3" />
-                <span>Highlight</span>
-              </button>
-              {strokes.length > 0 && (
                 <button
                   type="button"
-                  onClick={onClearAnnotations}
-                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer whitespace-nowrap"
+                  onClick={() => setToolMode('pointer')}
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap',
+                    toolMode === 'pointer'
+                      ? 'bg-indigo-600 text-white'
+                      : 'text-slate-300 hover:text-white'
+                  )}
                 >
-                  <Eraser className="h-3 w-3" />
-                  <span>Clear</span>
+                  <MousePointer2 className="h-3 w-3" />
+                  <span>Point</span>
                 </button>
-              )}
-            </div>
+                <button
+                  type="button"
+                  onClick={() => setToolMode('draw')}
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap',
+                    toolMode === 'draw'
+                      ? 'bg-indigo-600 text-white'
+                      : 'text-slate-300 hover:text-white'
+                  )}
+                >
+                  <PenTool className="h-3 w-3" />
+                  <span>Highlight</span>
+                </button>
+                {strokes.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={onClearAnnotations}
+                    className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer whitespace-nowrap"
+                  >
+                    <Eraser className="h-3 w-3" />
+                    <span>Clear</span>
+                  </button>
+                )}
+              </div>
+            </>
           )}
 
           {role === 'customer' && localScreenStream && (
@@ -317,23 +565,31 @@ export function VideoStage({
 
       {showBrowserNote && (
         <div className="border-b border-indigo-500/20 bg-indigo-950/50 px-4 py-2.5 text-xs leading-relaxed text-indigo-100">
-          Web browsers block websites from injecting OS mouse clicks or keystrokes into
-          desktop software like Tally for user security. Use{' '}
-          <strong className="font-semibold text-white">Point</strong> or{' '}
-          <strong className="font-semibold text-white">Highlight</strong> to show the
-          customer exactly where to click in real time.
+          When a customer connects using the <strong className="text-white">RelayDesk Desktop Agent</strong>,
+          you can click <strong className="text-white">Request Remote Control</strong> to click and type
+          directly inside desktop apps like Tally. When connected via browser only, use{' '}
+          <strong className="text-white">Point</strong> and <strong className="text-white">Highlight</strong>{' '}
+          to guide them.
         </div>
       )}
 
       <div
         ref={stageWrapperRef}
+        tabIndex={isRemoteControlling ? 0 : -1}
         onPointerMove={handlePointerMove}
         onPointerDown={handlePointerDown}
         onPointerUp={handlePointerUp}
+        onDoubleClick={handleDoubleClick}
+        onContextMenu={handleContextMenu}
+        onWheel={handleWheel}
+        onKeyDown={handleKeyDown}
+        onKeyUp={handleKeyUp}
+        onBlur={releaseHeldKeys}
         onPointerLeave={handlePointerLeave}
         className={cn(
-          'relative flex flex-1 items-center justify-center min-h-[340px] sm:min-h-[460px] select-none',
-          canInteract && (toolMode === 'draw' ? 'cursor-crosshair' : 'cursor-pointer')
+          'relative flex flex-1 items-center justify-center min-h-[340px] sm:min-h-[460px] select-none focus:outline-none',
+          isRemoteControlling && 'ring-2 ring-inset ring-emerald-500/60 cursor-default',
+          canInteract && !isRemoteControlling && (toolMode === 'draw' ? 'cursor-crosshair' : 'cursor-pointer')
         )}
       >
         {primaryStream ? (
@@ -347,7 +603,6 @@ export function VideoStage({
               className="h-full max-h-[72vh] w-full object-contain bg-black"
             />
 
-            {/* Normalized Coordinate Annotation Overlay aligned exactly to rendered video */}
             {videoBounds && (
               <div
                 aria-hidden="true"
@@ -359,7 +614,6 @@ export function VideoStage({
                   height: videoBounds.height,
                 }}
               >
-                {/* Freehand Highlight Strokes */}
                 <svg
                   viewBox="0 0 1000 1000"
                   preserveAspectRatio="none"
@@ -389,7 +643,6 @@ export function VideoStage({
                   })}
                 </svg>
 
-                {/* Live Click Target Ripples */}
                 {clickRipples.map((ripple) => (
                   <div
                     key={ripple.id}
@@ -409,7 +662,6 @@ export function VideoStage({
                   </div>
                 ))}
 
-                {/* Live Remote Laser Pointer (seen by Customer) */}
                 {remotePointer?.active && (
                   <div
                     className="absolute -translate-x-1/2 -translate-y-1/2 transition-transform duration-75"
@@ -427,7 +679,6 @@ export function VideoStage({
                   </div>
                 )}
 
-                {/* Engineer Local Laser Feedback */}
                 {canInteract && localCursor && toolMode === 'pointer' && (
                   <div
                     className="absolute -translate-x-1/2 -translate-y-1/2"
@@ -471,7 +722,7 @@ export function VideoStage({
             <p className="mt-2 text-sm leading-relaxed text-slate-400">
               {role === 'customer'
                 ? 'Click "Share Screen" below and select your Tally window or full display. Your engineer can point and highlight directly on your view to guide you.'
-                : 'Ask the customer to click "Share Screen" on their device to begin viewing their display.'}
+                : 'Ask the customer to click "Share Screen" on their device (or connect via RelayDesk Desktop Agent for full mouse & keyboard control).'}
             </p>
             {role === 'customer' && (
               <div className="mt-6">

@@ -13,6 +13,8 @@ export interface ParticipantRecord {
   id: string;
   displayName: string;
   role: 'customer' | 'engineer';
+  clientType?: 'browser' | 'desktop-agent';
+  controlGranted?: boolean;
   connectionState: 'waiting' | 'connected' | 'disconnected';
   isScreenSharing: boolean;
   isMicEnabled?: boolean;

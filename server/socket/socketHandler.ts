@@ -68,6 +68,8 @@ async function broadcastRoomState(sessionId: string): Promise<void> {
       id: p._id.toString(),
       displayName: p.displayName,
       role: p.role,
+      clientType: p.clientType || 'browser',
+      controlGranted: Boolean(p.controlGranted),
       connectionState: p.connectionState,
       isScreenSharing: p.isScreenSharing,
       isMicEnabled: p.isMicEnabled,
@@ -128,63 +130,70 @@ export function initSocketServer(httpServer: HttpServer): Server {
       }
     });
 
-    socket.on('session:join', async (payload: { sessionCode?: string }) => {
-      try {
-        await expireStaleSessions();
-        const sessionCode = typeof payload?.sessionCode === 'string' ? payload.sessionCode.trim() : '';
-        if (!/^\d{6}$/.test(sessionCode)) {
-          socket.emit('session:error', { message: 'Invalid 6-digit session code.' });
-          return;
-        }
+    socket.on(
+      'session:join',
+      async (payload: { sessionCode?: string; clientType?: 'browser' | 'desktop-agent' }) => {
+        try {
+          await expireStaleSessions();
+          const sessionCode =
+            typeof payload?.sessionCode === 'string' ? payload.sessionCode.trim() : '';
+          if (!/^\d{6}$/.test(sessionCode)) {
+            socket.emit('session:error', { message: 'Invalid 6-digit session code.' });
+            return;
+          }
 
-        if (auth.type === 'participant' && auth.sessionCode !== sessionCode) {
-          socket.emit('session:error', { message: 'Unauthorized for this session code.' });
-          return;
-        }
+          if (auth.type === 'participant' && auth.sessionCode !== sessionCode) {
+            socket.emit('session:error', { message: 'Unauthorized for this session code.' });
+            return;
+          }
 
-        const session = await SupportSession.findOne({ sessionCode });
-        if (!session) {
-          socket.emit('session:error', { message: 'Support session not found.' });
-          return;
-        }
+          const session = await SupportSession.findOne({ sessionCode });
+          if (!session) {
+            socket.emit('session:error', { message: 'Support session not found.' });
+            return;
+          }
 
-        if (session.status === 'ended' || session.status === 'expired') {
-          socket.emit('session:ended', {
-            sessionId: session._id.toString(),
-            sessionCode: session.sessionCode,
-            endedBy: session.status === 'expired' ? 'Expiration Timer' : 'Support Session',
-            endedAt: session.endedAt || new Date().toISOString(),
-          });
-          return;
-        }
-
-        const sessionId = session._id.toString();
-        const roomName = `session:${sessionId}`;
-        socket.join(roomName);
-        socket.data.activeSessionId = sessionId;
-        socket.data.activeSessionCode = sessionCode;
-
-        const now = new Date();
-        let participant;
-
-        if (auth.type === 'participant') {
-          socket.data.role = 'customer';
-          socket.data.displayName = auth.displayName;
-          socket.data.participantId = auth.participantId;
-
-          participant = await SessionParticipant.findById(auth.participantId);
-          if (participant) {
-            const wasDisconnected = participant.connectionState === 'disconnected';
-            const engineerConnected = await SessionParticipant.exists({
-              session: session._id,
-              role: 'engineer',
-              connectionState: 'connected',
+          if (session.status === 'ended' || session.status === 'expired') {
+            socket.emit('session:ended', {
+              sessionId: session._id.toString(),
+              sessionCode: session.sessionCode,
+              endedBy: session.status === 'expired' ? 'Expiration Timer' : 'Support Session',
+              endedAt: session.endedAt || new Date().toISOString(),
             });
-            participant.socketId = socket.id;
-            participant.connectionState = engineerConnected ? 'connected' : 'waiting';
-            participant.lastSeenAt = now;
-            participant.leftAt = undefined;
-            await participant.save();
+            return;
+          }
+
+          const sessionId = session._id.toString();
+          const roomName = `session:${sessionId}`;
+          socket.join(roomName);
+          socket.data.activeSessionId = sessionId;
+          socket.data.activeSessionCode = sessionCode;
+
+          const now = new Date();
+          let participant;
+
+          if (auth.type === 'participant') {
+            socket.data.role = 'customer';
+            socket.data.displayName = auth.displayName;
+            socket.data.participantId = auth.participantId;
+
+            participant = await SessionParticipant.findById(auth.participantId);
+            if (participant) {
+              const wasDisconnected = participant.connectionState === 'disconnected';
+              const engineerConnected = await SessionParticipant.exists({
+                session: session._id,
+                role: 'engineer',
+                connectionState: 'connected',
+              });
+              participant.socketId = socket.id;
+              if (payload?.clientType === 'desktop-agent' || payload?.clientType === 'browser') {
+                participant.clientType = payload.clientType;
+              }
+              participant.controlGranted = false;
+              participant.connectionState = engineerConnected ? 'connected' : 'waiting';
+              participant.lastSeenAt = now;
+              participant.leftAt = undefined;
+              await participant.save();
 
             if (wasDisconnected) {
               await recordAuditLog({
@@ -407,31 +416,131 @@ export function initSocketServer(httpServer: HttpServer): Server {
       });
     });
 
-    // Companion Desktop Agent Remote Control Handshake (when native agent is connected)
-    socket.on('control:request', () => {
+    // Companion Desktop Agent Remote Control Handshake & Input Forwarding
+    socket.on('control:request', async () => {
       if (!socket.data.activeSessionId || socket.data.role !== 'engineer') return;
+      const customer = await SessionParticipant.findOne({
+        session: socket.data.activeSessionId,
+        role: 'customer',
+        connectionState: { $ne: 'disconnected' },
+      });
+      if (!customer) {
+        socket.emit('control:unavailable', {
+          reason: 'No active customer connected in this session.',
+        });
+        return;
+      }
+      if (customer.clientType !== 'desktop-agent') {
+        socket.emit('control:unavailable', {
+          reason:
+            'Customer is connected via browser. Ask them to run the RelayDesk Desktop Agent for mouse & keyboard control.',
+        });
+        return;
+      }
       socket.to(`session:${socket.data.activeSessionId}`).emit('control:requested', {
         engineerName: socket.data.displayName,
       });
     });
 
     socket.on('control:respond', async (payload: { granted?: boolean }) => {
-      if (!socket.data.activeSessionId || socket.data.role !== 'customer') return;
+      if (!socket.data.activeSessionId || !socket.data.participantId) return;
       const granted = Boolean(payload?.granted);
+
+      // Engineer can release control (granted=false), customer can grant or revoke
+      if (socket.data.role === 'engineer' && granted) {
+        return;
+      }
+
+      const customer = await SessionParticipant.findOne({
+        session: socket.data.activeSessionId,
+        role: 'customer',
+        connectionState: { $ne: 'disconnected' },
+      });
+      if (!customer) return;
+
+      customer.controlGranted = granted && customer.clientType === 'desktop-agent';
+      await customer.save();
+
       await recordAuditLog({
         sessionId: socket.data.activeSessionId,
-        actorName: socket.data.displayName || 'Customer',
-        actorRole: 'customer',
+        actorUserId: auth.type === 'engineer' ? auth.userId : undefined,
+        actorName: socket.data.displayName || 'Participant',
+        actorRole: socket.data.role || 'customer',
         action: 'CONTROL_CONSENT_UPDATED',
-        details: granted
-          ? 'Customer granted remote control consent.'
-          : 'Customer revoked remote control consent.',
+        details: customer.controlGranted
+          ? 'Customer granted desktop remote control consent.'
+          : `${socket.data.displayName || 'Participant'} stopped remote mouse & keyboard control.`,
       });
+
       io.to(`session:${socket.data.activeSessionId}`).emit('control:status', {
-        granted,
+        granted: customer.controlGranted,
         updatedBy: socket.data.displayName,
       });
+      await broadcastRoomState(socket.data.activeSessionId);
     });
+
+    socket.on(
+      'control:input',
+      async (payload: {
+        type?: string;
+        x?: number;
+        y?: number;
+        button?: string;
+        deltaX?: number;
+        deltaY?: number;
+        key?: string;
+        code?: string;
+        modifiers?: string[];
+      }) => {
+        if (!socket.data.activeSessionId || socket.data.role !== 'engineer') return;
+
+        const allowedTypes = new Set([
+          'mousemove',
+          'mousedown',
+          'mouseup',
+          'dblclick',
+          'wheel',
+          'keydown',
+          'keyup',
+        ]);
+        if (!payload?.type || !allowedTypes.has(payload.type)) return;
+
+        const customer = await SessionParticipant.findOne({
+          session: socket.data.activeSessionId,
+          role: 'customer',
+          connectionState: { $ne: 'disconnected' },
+        });
+        if (!customer || !customer.controlGranted || customer.clientType !== 'desktop-agent' || !customer.socketId) {
+          return;
+        }
+
+        const clampCoord = (v: unknown) =>
+          typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
+        const clampDelta = (v: unknown) =>
+          typeof v === 'number' && Number.isFinite(v)
+            ? Math.max(-1200, Math.min(1200, Math.round(v)))
+            : 0;
+
+        const allowedButtons = new Set(['left', 'right', 'middle']);
+        const allowedModifiers = new Set(['Control', 'Alt', 'Shift', 'Meta']);
+
+        const cleanEvent = {
+          type: payload.type,
+          x: clampCoord(payload.x),
+          y: clampCoord(payload.y),
+          button: payload.button && allowedButtons.has(payload.button) ? payload.button : 'left',
+          deltaX: clampDelta(payload.deltaX),
+          deltaY: clampDelta(payload.deltaY),
+          key: typeof payload.key === 'string' ? payload.key.slice(0, 32) : undefined,
+          code: typeof payload.code === 'string' ? payload.code.slice(0, 32) : undefined,
+          modifiers: Array.isArray(payload.modifiers)
+            ? payload.modifiers.filter((m) => typeof m === 'string' && allowedModifiers.has(m)).slice(0, 4)
+            : [],
+        };
+
+        io.to(customer.socketId).emit('control:input', cleanEvent);
+      }
+    );
 
     socket.on('disconnect', async () => {
       try {
@@ -443,6 +552,7 @@ export function initSocketServer(httpServer: HttpServer): Server {
         const participant = await SessionParticipant.findById(participantId);
         if (participant && participant.socketId === socket.id) {
           participant.connectionState = 'disconnected';
+          participant.controlGranted = false;
           participant.isScreenSharing = false;
           participant.isMicEnabled = false;
           participant.isCameraEnabled = false;

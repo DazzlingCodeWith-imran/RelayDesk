@@ -16,6 +16,7 @@ import { SessionControlBar } from '../components/session/SessionControlBar.tsx';
 import {
   AnnotationStroke,
   ClickRipple,
+  RemoteInputEvent,
   RemotePointerState,
   VideoStage,
 } from '../components/session/VideoStage.tsx';
@@ -67,6 +68,8 @@ export function LiveSessionPage() {
   const [remotePointer, setRemotePointer] = useState<RemotePointerState | null>(null);
   const [clickRipples, setClickRipples] = useState<ClickRipple[]>([]);
   const [strokes, setStrokes] = useState<AnnotationStroke[]>([]);
+  const [controlGranted, setControlGranted] = useState(false);
+  const [controlRequestedPending, setControlRequestedPending] = useState(false);
 
   const [socket, setSocket] = useState<Socket | null>(null);
   const stageContainerRef = useRef<HTMLDivElement | null>(null);
@@ -168,8 +171,34 @@ export function LiveSessionPage() {
       (payload: { session: SessionRecord; participants: ParticipantRecord[] }) => {
         setSession(payload.session);
         setParticipants(payload.participants);
+        const customer = payload.participants.find((p) => p.role === 'customer');
+        setControlGranted(Boolean(customer?.controlGranted));
       }
     );
+
+    sock.on('control:status', (payload: { granted?: boolean; updatedBy?: string }) => {
+      const granted = Boolean(payload?.granted);
+      setControlGranted(granted);
+      setControlRequestedPending(false);
+      addToast({
+        variant: granted ? 'success' : 'info',
+        title: granted ? 'Remote control granted' : 'Remote control stopped',
+        description: granted
+          ? 'You can now click and type directly on the customer screen.'
+          : `${payload?.updatedBy || 'Session'} switched back to view/pointer mode.`,
+      });
+    });
+
+    sock.on('control:unavailable', (payload: { reason?: string }) => {
+      setControlRequestedPending(false);
+      addToast({
+        variant: 'warning',
+        title: 'Desktop Agent required',
+        description:
+          payload?.reason ||
+          'Remote OS mouse & keyboard control requires the customer to connect with the RelayDesk Desktop Agent.',
+      });
+    });
 
     sock.on('annotation:pointer', (payload: RemotePointerState) => {
       setRemotePointer(payload.active ? payload : null);
@@ -245,6 +274,28 @@ export function LiveSessionPage() {
       socket.emit('annotation:clear');
     }
   }, [socket]);
+
+  const handleRequestControl = useCallback(() => {
+    if (socket && socket.connected) {
+      setControlRequestedPending(true);
+      socket.emit('control:request');
+    }
+  }, [socket]);
+
+  const handleReleaseControl = useCallback(() => {
+    if (socket && socket.connected) {
+      socket.emit('control:respond', { granted: false });
+    }
+  }, [socket]);
+
+  const handleSendControlInput = useCallback(
+    (evt: RemoteInputEvent) => {
+      if (socket && socket.connected) {
+        socket.emit('control:input', evt);
+      }
+    },
+    [socket]
+  );
 
   useEffect(() => {
     const onFullscreenChange = () => {
@@ -486,6 +537,9 @@ export function LiveSessionPage() {
             remoteAudioStream={webrtc.remoteAudioStream}
             isWaitingForPeer={isWaitingForPeer}
             peerName={peer?.displayName}
+            peerClientType={peer?.clientType || 'browser'}
+            controlGranted={controlGranted}
+            controlRequestedPending={controlRequestedPending}
             remotePointer={remotePointer}
             clickRipples={clickRipples}
             strokes={strokes}
@@ -493,6 +547,9 @@ export function LiveSessionPage() {
             onPointerClick={handlePointerClick}
             onStrokeComplete={handleStrokeComplete}
             onClearAnnotations={handleClearAnnotations}
+            onRequestControl={handleRequestControl}
+            onReleaseControl={handleReleaseControl}
+            onSendControlInput={handleSendControlInput}
             onStartScreenShare={webrtc.startScreenShare}
             onStopScreenShare={webrtc.stopScreenShare}
           />
@@ -542,10 +599,13 @@ export function LiveSessionPage() {
                     </span>
                     <StatusBadge status={p.connectionState} />
                   </div>
-                  <p className="mt-1 text-xs text-slate-400 capitalize">
-                    {p.role === 'engineer' ? 'Support Engineer' : 'Customer'}
+                  <p className="mt-1 text-xs text-slate-400">
+                    {p.role === 'engineer'
+                      ? 'Support Engineer'
+                      : `Customer (${p.clientType === 'desktop-agent' ? 'Desktop Agent' : 'Browser'})`}
                     {p.isScreenSharing ? ' · Sharing screen' : ''}
                     {p.isMicEnabled ? ' · Mic on' : ''}
+                    {p.controlGranted ? ' · Remote control on' : ''}
                   </p>
                 </div>
               ))

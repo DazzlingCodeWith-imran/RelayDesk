@@ -277,12 +277,16 @@ export async function joinSessionAsCustomer(req: Request, res: Response): Promis
       session: session._id,
       displayName: parsed.customerName,
       role: 'customer',
+      clientType: parsed.clientType,
+      controlGranted: false,
       connectionState: 'waiting',
       joinedAt: now,
       lastSeenAt: now,
       userAgent: (req.headers['user-agent'] || '').slice(0, 280),
     });
   } else {
+    participant.clientType = parsed.clientType;
+    participant.controlGranted = false;
     participant.lastSeenAt = now;
     await participant.save();
   }
@@ -452,6 +456,8 @@ export async function getSessionByCodeForParticipant(
       id: p._id.toString(),
       displayName: p.displayName,
       role: p.role,
+      clientType: p.clientType || 'browser',
+      controlGranted: Boolean(p.controlGranted),
       connectionState: p.connectionState,
       isScreenSharing: p.isScreenSharing,
       isMicEnabled: p.isMicEnabled,
